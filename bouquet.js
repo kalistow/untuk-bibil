@@ -438,31 +438,41 @@
     }
   }
 
-  // Delicate white Baby's Breath (Gypsophila) filler sprigs nestled between red roses
+  // Delicate white Baby's Breath (Gypsophila) filler sprigs tucked neatly between red roses
   function buildBabysBreathCluster(pts, anchor, axis, tStart) {
     const [f0, f1, f2] = flowerFrame(axis, rand() * TAU);
-    const numSprigs = 5;
-    for (let s = 0; s < numSprigs; s++) {
-      const ang = (s / numSprigs) * TAU + rand() * 0.6;
-      const spread = 0.14 + rand() * 0.22;
-      const len = 0.28 + rand() * 0.24;
-      const lx = Math.cos(ang) * spread;
-      const ly = len;
-      const lz = Math.sin(ang) * spread;
+    // A tidy spray: tiny flowers sit in ordered rings on a short stem tip,
+    // so each cluster reads as one clean puff instead of loose scattered dots.
+    const rings = [
+      { r: 0.000, n: 1, h: 0.190, off: 0.00 },
+      { r: 0.095, n: 5, h: 0.140, off: 0.25 },
+      { r: 0.160, n: 7, h: 0.075, off: 0.70 },
+    ];
+    for (let ri = 0; ri < rings.length; ri++) {
+      const ring = rings[ri];
+      for (let j = 0; j < ring.n; j++) {
+        const a = ring.off + (j / ring.n) * TAU;
+        // Slight, even variation only; no wild random offsets.
+        const rr = ring.r + (ring.r > 0 ? 0.008 * Math.sin(j * 2.3 + ri) : 0);
+        const aa = a + 0.06 * Math.sin(j * 1.7 + ri * 0.9);
+        const lx = Math.cos(aa) * rr;
+        const ly = ring.h + 0.012 * Math.sin(j * 1.9 + ri);
+        const lz = Math.sin(aa) * rr;
 
-      const bx = anchor[0] + lx * f0[0] + ly * f1[0] + lz * f2[0];
-      const by = anchor[1] + lx * f0[1] + ly * f1[1] + lz * f2[1];
-      const bz = anchor[2] + lx * f0[2] + ly * f1[2] + lz * f2[2];
+        const bx = anchor[0] + lx * f0[0] + ly * f1[0] + lz * f2[0];
+        const by = anchor[1] + lx * f0[1] + ly * f1[1] + lz * f2[1];
+        const bz = anchor[2] + lx * f0[2] + ly * f1[2] + lz * f2[2];
 
-      // Tiny glowing flower cluster (1 center + 6 surrounding white petals)
-      pts.addPoint(bx, by, bz, axis[0], axis[1], axis[2], BABY_CENTER[0], BABY_CENTER[1], BABY_CENTER[2], BABY_M, rand(), tStart, 1.2);
-      for (let p = 0; p < 6; p++) {
-        const pa = (p / 6) * TAU;
-        const pr = 0.045;
-        const px = bx + (Math.cos(pa) * f0[0] + Math.sin(pa) * f2[0]) * pr;
-        const py = by + (Math.cos(pa) * f0[1] + Math.sin(pa) * f2[1]) * pr;
-        const pz = bz + (Math.cos(pa) * f0[2] + Math.sin(pa) * f2[2]) * pr;
-        pts.addPoint(px, py, pz, axis[0], axis[1], axis[2], BABY_PETAL[0], BABY_PETAL[1], BABY_PETAL[2], BABY_M, rand(), tStart, 1.2);
+        // Tiny flower head: warm center + 6 small white petals
+        pts.addPoint(bx, by, bz, axis[0], axis[1], axis[2], BABY_CENTER[0], BABY_CENTER[1], BABY_CENTER[2], BABY_M, rand(), tStart, 1.2);
+        for (let p = 0; p < 6; p++) {
+          const pa = (p / 6) * TAU;
+          const pr = 0.038;
+          const px = bx + (Math.cos(pa) * f0[0] + Math.sin(pa) * f2[0]) * pr;
+          const py = by + (Math.cos(pa) * f0[1] + Math.sin(pa) * f2[1]) * pr;
+          const pz = bz + (Math.cos(pa) * f0[2] + Math.sin(pa) * f2[2]) * pr;
+          pts.addPoint(px, py, pz, axis[0], axis[1], axis[2], BABY_PETAL[0], BABY_PETAL[1], BABY_PETAL[2], BABY_M, rand(), tStart, 1.2);
+        }
       }
     }
   }
@@ -557,7 +567,7 @@
       buildRose(pts, ax, sc, spin, sp, ts, boost);
     }
 
-    // Baby's Breath white starry sprigs tucked cleanly into gaps between roses
+    // Baby's Breath white sprigs tucked neatly into gaps between roses
     const babySpecs = [
       [0.24, 0.72, 0.66], [-0.24, 0.72, 0.66],
       [0.62, 0.60, 0.56], [-0.62, 0.60, 0.56],
@@ -569,9 +579,9 @@
     for (const bax of babySpecs) {
       const ax = norm3(bax[0], bax[1], bax[2]);
       const anchor = [
-        DOME_CENTER[0] + ax[0] * 2.25,
-        DOME_CENTER[1] + ax[1] * 2.25,
-        DOME_CENTER[2] + ax[2] * 2.25,
+        DOME_CENTER[0] + ax[0] * 2.72,
+        DOME_CENTER[1] + ax[1] * 2.72,
+        DOME_CENTER[2] + ax[2] * 2.72,
       ];
       buildBabysBreathCluster(pts, anchor, ax, 1.85);
     }
