@@ -603,12 +603,16 @@
       this.scale = 0.80 * sizeMul;
       this.wingLocal = []; // [wx, wy, wz, wingId, span01]
       this.wingCol = [];
-      const cyan = rgb(150, 236, 255);
-      const skyBlue = rgb(44, 156, 250);
-      const cobalt = rgb(22, 84, 220);
-      const deepBlue = rgb(10, 34, 138);
-      const border = rgb(14, 10, 16);
-      const spotWhite = rgb(244, 250, 255);
+      const pal = this.opts.palette || {};
+      const cyan = pal.cyan || rgb(150, 236, 255);
+      const skyBlue = pal.skyBlue || rgb(44, 156, 250);
+      const cobalt = pal.cobalt || rgb(22, 84, 220);
+      const deepBlue = pal.deepBlue || rgb(10, 34, 138);
+      const border = pal.border || rgb(14, 10, 16);
+      const spotWhite = pal.spot || rgb(244, 250, 255);
+      const antTip = pal.antTip || rgb(150, 190, 235);
+      const dustCol = pal.dust || rgb(125, 228, 255);
+      this.dustCol = dustCol;
       const scale = this.scale;
 
       const wingColor = (u, v, marginU) => {
@@ -677,7 +681,6 @@
       const bodyFuzz = rgb(62, 72, 92);
       const eyeCol = rgb(10, 8, 12);
       const antCol = rgb(30, 26, 34);
-      const antTip = rgb(150, 190, 235);
 
       const abdN = 18;
       for (let i = 0; i < abdN; i++) {
@@ -900,7 +903,7 @@
           const side = Math.random() < 0.5 ? -1 : 1;
           const spanOff = (0.55 + Math.random() * 0.22) * scale;
           const along = (Math.random() - 0.5) * 0.35;
-          const c = mix3(rgb(125, 228, 255), rgb(255, 255, 255), Math.random());
+          const c = mix3(this.dustCol, rgb(255, 255, 255), Math.random());
           this.dust.push({
             x: cx + lateral[0] * side * spanOff + fwd[0] * along + (Math.random() - 0.5) * 0.10,
             y: cy + lateral[1] * side * spanOff + fwd[1] * along + (Math.random() - 0.5) * 0.10,
@@ -932,6 +935,29 @@
   // Flock of butterflies that circle around the outside of the bouquet
   class ButterflyFlock {
     constructor() {
+      // Each butterfly gets its own wing palette: blue, green, pink, gold, violet
+      const palettes = [
+        {
+          cyan: rgb(150, 236, 255), skyBlue: rgb(44, 156, 250), cobalt: rgb(22, 84, 220), deepBlue: rgb(10, 34, 138),
+          antTip: rgb(150, 190, 235), dust: rgb(125, 228, 255),
+        },
+        {
+          cyan: rgb(160, 255, 214), skyBlue: rgb(48, 214, 150), cobalt: rgb(12, 150, 100), deepBlue: rgb(4, 78, 58),
+          antTip: rgb(160, 240, 200), dust: rgb(130, 245, 190),
+        },
+        {
+          cyan: rgb(255, 196, 220), skyBlue: rgb(255, 104, 158), cobalt: rgb(214, 38, 96), deepBlue: rgb(122, 12, 52),
+          antTip: rgb(255, 190, 210), dust: rgb(255, 150, 190),
+        },
+        {
+          cyan: rgb(255, 242, 174), skyBlue: rgb(255, 192, 66), cobalt: rgb(232, 132, 22), deepBlue: rgb(140, 72, 10),
+          antTip: rgb(255, 225, 150), dust: rgb(255, 210, 110),
+        },
+        {
+          cyan: rgb(226, 192, 255), skyBlue: rgb(172, 112, 255), cobalt: rgb(112, 62, 222), deepBlue: rgb(56, 22, 132),
+          antTip: rgb(210, 180, 250), dust: rgb(190, 150, 255),
+        },
+      ];
       const specs = [
         { rx: 4.10, rz: 3.70, cy: 1.05, bobAmp: 0.75, bobFreq: 0.40, speed: 0.26, dir: 1, phase: 0.4, size: 0.95, detail: 1.00 },
         { rx: 3.95, rz: 3.55, cy: 0.50, bobAmp: 0.85, bobFreq: 0.34, speed: 0.31, dir: -1, phase: 2.1, size: 0.82, detail: 0.72 },
@@ -946,6 +972,7 @@
           size: s.size,
           detail: s.detail,
           orbit: s,
+          palette: palettes[i % palettes.length],
           flapFreq: 2.35 + i * 0.12,
           flapPhase: i * 1.7,
           dustRate: 18 + (i % 3) * 5,
