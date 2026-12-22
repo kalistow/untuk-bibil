@@ -595,8 +595,12 @@
 
   // Anatomical Blue Morpho butterfly: sculpted wings, flexible stroke, natural flight
   class MorphoButterfly {
-    constructor() {
+    constructor(opts = {}) {
       // Local frame: +y = forward (head), +x = lateral (wing span), +z = dorsal (up)
+      this.opts = opts || {};
+      const sizeMul = this.opts.size || 1;
+      const detail = this.opts.detail || 1;
+      this.scale = 0.80 * sizeMul;
       this.wingLocal = []; // [wx, wy, wz, wingId, span01]
       this.wingCol = [];
       const cyan = rgb(150, 236, 255);
@@ -605,7 +609,7 @@
       const deepBlue = rgb(10, 34, 138);
       const border = rgb(14, 10, 16);
       const spotWhite = rgb(244, 250, 255);
-      const scale = 0.80;
+      const scale = this.scale;
 
       const wingColor = (u, v, marginU) => {
         if (
@@ -627,7 +631,9 @@
       };
 
       const addWing = (cfg) => {
-        const { nu, nv, xRoot, xTip, yRootF, yRootB, yTip, Af, Ab, pF, pB, wingId, marginU, camber } = cfg;
+        const nu = Math.max(12, Math.round(cfg.nu * detail));
+        const nv = Math.max(10, Math.round(cfg.nv * detail));
+        const { xRoot, xTip, yRootF, yRootB, yTip, Af, Ab, pF, pB, wingId, marginU, camber } = cfg;
         for (let ui = 0; ui < nu; ui++) {
           const u = ui / (nu - 1);
           const sp = Math.max(0, Math.sin(Math.PI * u));
@@ -730,79 +736,49 @@
         }
       }
 
-      // 4. Smooth closed flight path (cubic Hermite): enter, orbit, settle
-      this.keys = [
-        [0.0, -4.90, 0.40, 2.90],
-        [1.4, -3.15, 1.35, 3.00],
-        [2.7, -1.55, 2.20, 2.60],
-        [3.9, 0.50, 2.78, 1.85],
-        [5.1, 1.55, 2.42, 2.35],
-        [6.2, 1.85, 2.15, 1.75],
-        [7.4, 1.05, 2.05, 1.05],
-        [8.5, 0.05, 2.15, 0.85],
-        [9.6, -0.95, 2.25, 1.15],
-        [10.8, -0.75, 2.42, 2.00],
-        [11.8, -0.22, 2.46, 1.55],
-        [12.5, 0.05, 2.40, 1.00],
-        [13.2, 0.03, 2.39, 0.99],
-        [14.0, 0.55, 2.85, 1.45],
-        [15.0, 4.90, 3.60, 3.20],
-      ];
-
-      // Precomputed wingbeat phase (deterministic, smooth frequency change)
-      this.phaseTable = new Float32Array(1501);
-      const freqAt = (tt) => {
-        let f = 2.55;
-        f += (2.35 - f) * smoothstep(2.5, 4.5, tt);
-        f += (2.10 - f) * smoothstep(8.5, 10.5, tt);
-        f += (0.55 - f) * smoothstep(11.4, 12.4, tt);
-        f += (3.30 - f) * smoothstep(13.3, 14.1, tt);
-        return f;
+      // 4. Continuous orbit around the outside of the bouquet
+      const orb = this.opts.orbit || {};
+      this.orbit = {
+        rx: orb.rx !== undefined ? orb.rx : 4.0,
+        rz: orb.rz !== undefined ? orb.rz : 3.45,
+        cy: orb.cy !== undefined ? orb.cy : 1.0,
+        bobAmp: orb.bobAmp !== undefined ? orb.bobAmp : 0.70,
+        bobFreq: orb.bobFreq !== undefined ? orb.bobFreq : 0.42,
+        speed: orb.speed !== undefined ? orb.speed : 0.26,
+        dir: orb.dir !== undefined ? orb.dir : 1,
+        phase: orb.phase !== undefined ? orb.phase : 0,
+        wobble: orb.wobble !== undefined ? orb.wobble : 0.05,
       };
-      let ph = 0;
-      for (let i = 0; i <= 1500; i++) {
-        this.phaseTable[i] = ph;
-        ph += TAU * freqAt(i * 0.01) * 0.01;
-      }
-
+      this.flapFreq = this.opts.flapFreq || 2.4;
+      this.flapPhase = this.opts.flapPhase || 0;
+      this.dustRate = this.opts.dustRate !== undefined ? this.opts.dustRate : 24;
       this.dustAcc = 0;
       this.dust = [];
     }
 
     phaseAt(t) {
-      const x = clamp(t, 0, 15) * 100;
-      const i = Math.min(1499, Math.floor(x));
-      const f = x - i;
-      return this.phaseTable[i] * (1 - f) + this.phaseTable[i + 1] * f;
+      const tt = Math.max(0, t);
+      return TAU * this.flapFreq * tt + 0.85 * Math.sin(tt * 0.65 + this.flapPhase) + this.flapPhase;
+    }
+
+    orbitPoint(t) {
+      const o = this.orbit;
+      const enter = smoothstep(0.0, 4.5, t);
+      const f = 1 + 0.55 * (1 - enter);
+      const a = o.phase + o.dir * o.speed * t;
+      const rw = 1 + o.wobble * Math.sin(t * 0.5 + o.phase * 1.7);
+      return [
+        Math.cos(a) * o.rx * f * rw,
+        o.cy + o.bobAmp * Math.sin(t * o.bobFreq + o.phase * 0.9) + 0.12 * Math.sin(t * 1.13 + o.phase),
+        Math.sin(a) * o.rz * f * rw,
+      ];
     }
 
     pathAt(t) {
-      const keys = this.keys;
-      const n = keys.length;
-      const tc = clamp(t, 0, 15);
-      let i = 0;
-      while (i < n - 2 && tc > keys[i + 1][0]) i++;
-      const k0 = keys[i], k1 = keys[i + 1];
-      const t0 = k0[0], t1 = k1[0];
-      const h = Math.max(1e-6, t1 - t0);
-      const s = clamp((tc - t0) / h, 0, 1);
-      const km = keys[Math.max(0, i - 1)], kn = keys[Math.min(n - 1, i + 2)];
-      const s2 = s * s, s3 = s2 * s;
-      const h00 = 2 * s3 - 3 * s2 + 1;
-      const h10 = s3 - 2 * s2 + s;
-      const h01 = -2 * s3 + 3 * s2;
-      const h11 = s3 - s2;
-      const d00 = 6 * s2 - 6 * s;
-      const d10 = 3 * s2 - 4 * s + 1;
-      const d01 = -6 * s2 + 6 * s;
-      const d11 = 3 * s2 - 2 * s;
-      const p = [0, 0, 0], v = [0, 0, 0];
-      for (let c = 1; c <= 3; c++) {
-        const m0 = i > 0 ? (k1[c] - km[c]) / (t1 - km[0]) : 0;
-        const m1 = i + 1 < n - 1 ? (kn[c] - k0[c]) / (kn[0] - t0) : 0;
-        p[c - 1] = h00 * k0[c] + h10 * h * m0 + h01 * k1[c] + h11 * h * m1;
-        v[c - 1] = (d00 * k0[c] + d10 * h * m0 + d01 * k1[c] + d11 * h * m1) / h;
-      }
+      const p = this.orbitPoint(t);
+      const h = 0.05;
+      const pa = this.orbitPoint(t - h), pb = this.orbitPoint(t + h);
+      const v = [(pb[0] - pa[0]) / (2 * h), (pb[1] - pa[1]) / (2 * h), (pb[2] - pa[2]) / (2 * h)];
       return { p, v };
     }
 
@@ -833,7 +809,7 @@
 
       // Bank gently into turns from lateral acceleration
       const dlt = 0.07;
-      const tA = Math.max(0, t - dlt), tB = Math.min(15, t + dlt);
+      const tA = t - dlt, tB = t + dlt;
       const pa = this.pathAt(tA), pb = this.pathAt(tB);
       const hh = Math.max(1e-4, tB - tA);
       const ax = (pb.v[0] - pa.v[0]) / hh;
@@ -849,14 +825,8 @@
       );
       lateral = nrm(cross(fwd, dorsal));
 
-      let cx = path.p[0], cy = path.p[1], cz = path.p[2];
-      // Rest on the rose: tiny breathing bob only while seated.
-      const rest = smoothstep(12.35, 12.75, t) * (1 - smoothstep(13.15, 13.55, t));
-      if (rest > 0) {
-        cx += 0.018 * Math.sin(t * 1.55) * rest;
-        cy += 0.014 * Math.sin(t * 2.05 + 0.4) * rest;
-        cz += 0.012 * Math.cos(t * 1.32) * rest;
-      }
+      const cx = path.p[0], cy0 = path.p[1], cz = path.p[2];
+      let cy = cy0;
       const phase = this.phaseAt(t);
       cy += 0.028 * Math.sin(phase + 0.35);
       return { cx, cy, cz, fwd, lateral, dorsal, phase, speed };
@@ -864,11 +834,9 @@
 
     sample(t, dt) {
       const { cx, cy, cz, fwd, lateral, dorsal, phase } = this.pose(t);
-      const scale = 0.80;
-      // Wings fold slower and partly open while resting on the rose, then resume on take-off.
-      const settle = smoothstep(11.5, 12.4, t) * (1 - smoothstep(13.2, 13.9, t));
-      const minA = -0.22 + 0.28 * settle;
-      const maxA = 1.12 - 0.44 * settle;
+      const scale = this.scale;
+      const minA = -0.22;
+      const maxA = 1.12;
       const amp = maxA - minA;
       const shaped = (p) => {
         const u = 0.5 - 0.5 * Math.cos(p);
@@ -922,8 +890,8 @@
         outCol.push(this.bodyCol[i]);
       }
 
-      if ((t < 12.0 || t > 13.4) && dt > 0) {
-        const rate = t < 4.2 ? 130 : t < 9.8 ? 60 : 34;
+      if (dt > 0) {
+        const rate = this.dustRate;
         this.dustAcc += dt * rate;
         let n = Math.floor(this.dustAcc);
         if (n > 8) n = 8;
@@ -955,9 +923,59 @@
         d.life -= dt * 0.55;
         if (d.life > 0.04) nextDust.push(d);
       }
-      this.dust = nextDust.slice(-420);
+      this.dust = nextDust.slice(-220);
 
       return { pos: outPos, col: outCol, dust: this.dust };
+    }
+  }
+
+  // Flock of butterflies that circle around the outside of the bouquet
+  class ButterflyFlock {
+    constructor() {
+      const specs = [
+        { rx: 4.10, rz: 3.70, cy: 1.05, bobAmp: 0.75, bobFreq: 0.40, speed: 0.26, dir: 1, phase: 0.4, size: 0.95, detail: 1.00 },
+        { rx: 3.95, rz: 3.55, cy: 0.50, bobAmp: 0.85, bobFreq: 0.34, speed: 0.31, dir: -1, phase: 2.1, size: 0.82, detail: 0.72 },
+        { rx: 4.45, rz: 3.85, cy: 1.65, bobAmp: 0.60, bobFreq: 0.47, speed: 0.22, dir: 1, phase: 3.7, size: 0.76, detail: 0.68 },
+        { rx: 3.90, rz: 3.60, cy: 0.15, bobAmp: 0.55, bobFreq: 0.52, speed: 0.24, dir: -1, phase: 5.0, size: 0.68, detail: 0.62 },
+        { rx: 4.30, rz: 3.75, cy: 2.15, bobAmp: 0.50, bobFreq: 0.38, speed: 0.29, dir: 1, phase: 1.2, size: 0.62, detail: 0.58 },
+      ];
+      this.butterflies = [];
+      for (let i = 0; i < specs.length; i++) {
+        const s = specs[i];
+        this.butterflies.push(new MorphoButterfly({
+          size: s.size,
+          detail: s.detail,
+          orbit: s,
+          flapFreq: 2.35 + i * 0.12,
+          flapPhase: i * 1.7,
+          dustRate: 18 + (i % 3) * 5,
+        }));
+      }
+      this._dust = [];
+    }
+
+    set dust(v) {
+      this._dust = v;
+      for (let i = 0; i < this.butterflies.length; i++) this.butterflies[i].dust = v;
+    }
+
+    get dust() {
+      return this._dust;
+    }
+
+    sample(t, dt) {
+      const pos = [];
+      const col = [];
+      const dust = [];
+      for (let b = 0; b < this.butterflies.length; b++) {
+        const bf = this.butterflies[b];
+        const s = bf.sample(t, dt);
+        for (let i = 0; i < s.pos.length; i++) pos.push(s.pos[i]);
+        for (let i = 0; i < s.col.length; i++) col.push(s.col[i]);
+        for (let i = 0; i < bf.dust.length; i++) dust.push(bf.dust[i]);
+      }
+      this._dust = dust;
+      return { pos, col, dust };
     }
   }
 
@@ -1532,9 +1550,11 @@
 
       // Butterflies: rest points are screen fractions around the bouquet.
       this.butterflies = [
-        { rx: 0.34, ry: -0.30, w: 0.17, h: 0.09, sp: 0.44, ph: 0.2, size: 0.082, tint: 0 },
-        { rx: -0.32, ry: 0.10, w: 0.14, h: 0.11, sp: 0.35, ph: 2.3, size: 0.064, tint: 1 },
-        { rx: 0.04, ry: 0.30, w: 0.20, h: 0.07, sp: 0.29, ph: 4.6, size: 0.054, tint: 0 },
+        { rx: 0.36, ry: -0.28, w: 0.16, h: 0.09, sp: 0.44, ph: 0.2, size: 0.082, tint: 0 },
+        { rx: -0.35, ry: 0.08, w: 0.14, h: 0.11, sp: 0.35, ph: 2.3, size: 0.068, tint: 1 },
+        { rx: 0.24, ry: 0.32, w: 0.15, h: 0.07, sp: 0.29, ph: 4.6, size: 0.058, tint: 0 },
+        { rx: -0.26, ry: -0.34, w: 0.12, h: 0.08, sp: 0.38, ph: 1.1, size: 0.050, tint: 1 },
+        { rx: 0.40, ry: 0.24, w: 0.11, h: 0.06, sp: 0.33, ph: 3.4, size: 0.046, tint: 0 },
       ];
 
       this.petals = [];
@@ -1862,20 +1882,15 @@
         this.drawPetal(ctx, x, y, p.size * petalSize * 1.55, rot, fade, p.bright);
       }
 
-      // Morpho butterflies: glide around the bouquet, then settle on a rose
+      // Morpho butterflies: keep circling around the outside of the bouquet
       for (let i = 0; i < this.butterflies.length; i++) {
         const b = this.butterflies[i];
         const tt = t * b.sp + b.ph;
-        const land = smoothstep(0.55, 0.85, 0.5 + 0.5 * Math.sin(t * 0.33 + b.ph * 2.4));
-        const rx = cx + b.rx * w + Math.cos(tt) * b.w * w * 0.55 * (1 - land);
-        const ry = cy + b.ry * h * 0.9 + Math.sin(tt * 1.27) * b.h * h * 0.55 * (1 - land) + Math.sin(t * 0.8 + b.ph) * h * 0.012;
-        const restX = cx + b.rx * w;
-        const restY = cy + b.ry * h * 0.9;
-        const x = rx + (restX - rx) * land;
-        const y = ry + (restY - ry) * land;
+        const x = cx + b.rx * w + Math.cos(tt) * b.w * w * 0.55;
+        const y = cy + b.ry * h * 0.9 + Math.sin(tt * 1.27) * b.h * h * 0.55 + Math.sin(t * 0.8 + b.ph) * h * 0.012;
         const size = u * b.size * (0.94 + 0.06 * Math.sin(t * 1.3 + b.ph));
-        const spread = (0.34 + 0.66 * Math.abs(Math.cos(t * (9.2 - 5.6 * land) + b.ph))) * (1 - 0.22 * land);
-        const tilt = Math.sin(t * 0.9 + b.ph) * 0.24 * (1 - land) + Math.sin(t * 1.7 + b.ph * 1.3) * 0.05;
+        const spread = 0.34 + 0.66 * Math.abs(Math.cos(t * 9.2 + b.ph));
+        const tilt = Math.sin(t * 0.9 + b.ph) * 0.24 + Math.sin(t * 1.7 + b.ph * 1.3) * 0.05;
         this.drawButterfly(ctx, x, y, size, tilt, spread, b.tint, 0.96);
       }
 
@@ -1982,7 +1997,7 @@
   }
 
   const cloud = buildBouquetCloud();
-  const butterfly = new MorphoButterfly();
+  const butterfly = new ButterflyFlock();
   const motes = new AmbientMotes(65);
   const petals = new FallingPetals(10);
   // WebGL 3D renderer (smooth lit model, drag to rotate). Photo fallback for old browsers.
