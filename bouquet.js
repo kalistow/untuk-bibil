@@ -1455,7 +1455,11 @@
       const swayPitch = camPitch + userPitch + 0.010 * Math.sin(t * 1.15 + 1.0);
       const aspect = w / h;
       const cinemaZoom = camZoom * clamp(0.62 + 0.22 * aspect, 0.62, 1.0);
-      const zoom = Math.max(0.45, cinemaZoom * (1 + 0.010 * Math.sin(t * 0.6 + 0.5)) * userZoom);
+      // Short screens (phone landscape): pull the camera back and lower the frame
+      // slightly so the bouquet is not clipped at the top.
+      const shortSide = clamp(h / 760, 0.55, 1.0);
+      if (h < 620) targetY += 1.0 * (1 - h / 620);
+      const zoom = Math.max(0.45, cinemaZoom * shortSide * (1 + 0.010 * Math.sin(t * 0.6 + 0.5)) * userZoom);
       const roll = camRoll + 0.006 * Math.sin(t * 0.8 + 2.0);
 
       const cyw = Math.cos(swayYaw), syw = Math.sin(swayYaw);
