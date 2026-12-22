@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Untuk Bibil — Red Rose Bouquet</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      overscroll-behavior: none;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #stage:active {
+      cursor: grabbing;
+    }
+
+    .apology-wrap {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 70px calc(22px + env(safe-area-inset-right)) calc(38px + env(safe-area-inset-bottom)) calc(22px + env(safe-area-inset-left));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      pointer-events: none;
+      background: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.46) 52%, rgba(0, 0, 0, 0) 100%);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 1.4s ease, transform 1.4s ease;
+      z-index: 5;
+    }
+
+    .apology-wrap.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .apology-inner {
+      position: relative;
+      width: min(620px, 100%);
+      padding: 6px 4px 6px 26px;
+    }
+
+    .apology-inner::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 4px;
+      bottom: 4px;
+      width: 2px;
+      border-radius: 2px;
+      background: linear-gradient(180deg, rgba(255, 150, 170, 0), rgba(255, 104, 132, 0.9) 22%, rgba(255, 104, 132, 0.9) 78%, rgba(255, 150, 170, 0));
+      transform: scaleY(0);
+      transform-origin: top center;
+      transition: transform 1.2s cubic-bezier(0.22, 1, 0.36, 1) 0.2s;
+    }
+
+    .apology-wrap.visible .apology-inner::before {
+      transform: scaleY(1);
+    }
+
+    .apology-quote {
+      position: absolute;
+      left: 12px;
+      top: -26px;
+      font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      font-size: clamp(46px, 6vw, 66px);
+      line-height: 1;
+      color: rgba(255, 140, 162, 0.3);
+      pointer-events: none;
+    }
+
+    .apology-line {
+      width: 0;
+      height: 1px;
+      margin-bottom: 12px;
+      opacity: 0;
+      background: linear-gradient(90deg, rgba(255, 132, 150, 0.92), rgba(255, 132, 150, 0));
+      transition: width 1.1s cubic-bezier(0.22, 1, 0.36, 1) 0.25s, opacity 0.8s ease 0.25s;
+    }
+
+    .apology-wrap.visible .apology-line {
+      width: 58px;
+      opacity: 1;
+      animation: linePulse 4.2s ease-in-out 1.4s infinite;
+    }
+
+    .apology-text {
+      font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      font-style: italic;
+      font-weight: 400;
+      font-size: clamp(17px, 2.5vw, 28px);
+      letter-spacing: 0.02em;
+      line-height: 1.5;
+      text-align: left;
+      color: #fff2f4;
+      overflow-wrap: anywhere;
+      min-height: 1.5em;
+      text-shadow: 0 0 20px rgba(255, 72, 100, 0.62), 0 2px 8px rgba(0, 0, 0, 0.95);
+    }
+
+    .apology-wrap.visible .apology-text {
+      animation: roseGlow 3.6s ease-in-out 1.4s infinite;
+    }
+
+    .apology-word {
+      display: inline-block;
+      margin-right: 0.26em;
+    }
+
+    .apology-ch {
+      opacity: 0;
+    }
+
+    .apology-ch.typed {
+      opacity: 1;
+    }
+
+    .apology-word.accent {
+      color: #ffd4dc;
+      font-weight: 600;
+      text-shadow:
+        0 0 14px rgba(255, 130, 155, 0.85),
+        0 0 32px rgba(255, 45, 82, 0.65);
+    }
+
+    .apology-caret {
+      display: inline-block;
+      width: 2px;
+      height: 1.05em;
+      margin-left: 2px;
+      vertical-align: -0.16em;
+      border-radius: 2px;
+      background: #ff8aa2;
+      box-shadow: 0 0 8px rgba(255, 90, 120, 0.85);
+      animation: caretBlink 0.85s steps(1) infinite;
+    }
+
+    .apology-caret.done {
+      animation: caretBlinkSoft 1.4s ease-in-out infinite;
+    }
+
+    @keyframes caretBlink {
+
+      0%,
+      49% {
+        opacity: 1;
+      }
+
+      50%,
+      100% {
+        opacity: 0;
+      }
+    }
+
+    @keyframes caretBlinkSoft {
+
+      0%,
+      100% {
+        opacity: 0.75;
+      }
+
+      50% {
+        opacity: 0.15;
+      }
+    }
+
+    @keyframes roseGlow {
+
+      0%,
+      100% {
+        text-shadow:
+          0 0 16px rgba(255, 55, 88, 0.55),
+          0 0 34px rgba(200, 18, 48, 0.32),
+          0 2px 8px rgba(0, 0, 0, 0.95);
+      }
+
+      50% {
+        text-shadow:
+          0 0 24px rgba(255, 92, 120, 0.88),
+          0 0 48px rgba(235, 32, 68, 0.52),
+          0 2px 8px rgba(0, 0, 0, 0.95);
+      }
+    }
+
+    @keyframes linePulse {
+
+      0%,
+      100% {
+        opacity: 0.65;
+        transform: scaleX(0.92);
+      }
+
+      50% {
+        opacity: 1;
+        transform: scaleX(1.12);
+      }
+    }
+
+    .hud {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      max-width: calc(100vw - 32px);
+      opacity: 0.16;
+      transition: opacity 0.25s ease;
+      z-index: 10;
+      padding-top: env(safe-area-inset-top);
+    }
+
+    body:hover .hud,
+    .hud:focus-within {
+      opacity: 0.92;
+    }
+
+    .hud button {
+      background: rgba(18, 18, 22, 0.78);
+      color: #e6e6eb;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+      transition: background 0.2s, border-color 0.2s;
+    }
+
+    .hud button:hover {
+      background: rgba(205, 22, 48, 0.35);
+      border-color: rgba(255, 110, 130, 0.55);
+    }
+
+    /* Romantic intro: closed envelope gate before the bouquet starts */
+    .intro {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(120% 90% at 50% 38%, #2a0710 0%, #12040a 45%, #050203 100%);
+      opacity: 1;
+      transition: opacity 0.9s ease, transform 0.9s ease;
+    }
+
+    .intro::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(50% 40% at 50% 46%, rgba(255, 70, 100, 0.20), transparent 70%);
+      animation: introGlow 5s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    .intro.started {
+      opacity: 0;
+      transform: scale(1.05);
+      pointer-events: none;
+    }
+
+    .intro-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      padding: 24px;
+    }
+
+    .envelope {
+      position: relative;
+      width: min(340px, 78vw, 86vh);
+      aspect-ratio: 340 / 220;
+      cursor: pointer;
+      outline: none;
+      perspective: 900px;
+      animation: envFloat 5.2s ease-in-out infinite;
+    }
+
+    .envelope:focus-visible {
+      filter: drop-shadow(0 0 10px rgba(255, 120, 145, 0.8));
+    }
+
+    .env-back {
+      position: absolute;
+      inset: 0;
+      border-radius: 12px;
+      background: linear-gradient(160deg, #3a0a16, #1c050b);
+      border: 1px solid rgba(255, 150, 170, 0.18);
+      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.65), 0 0 42px rgba(255, 50, 85, 0.18);
+    }
+
+    .env-letter {
+      position: absolute;
+      left: 8%;
+      right: 8%;
+      top: 12%;
+      height: 88%;
+      border-radius: 8px;
+      padding: 14px 16px;
+      box-sizing: border-box;
+      background: linear-gradient(180deg, #fff7f0, #f6e6e3);
+      color: #5a1424;
+      font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      font-style: italic;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      opacity: 0;
+      transform: translateY(8%);
+      transition: transform 0.95s cubic-bezier(0.22, 1, 0.36, 1) 0.35s, opacity 0.5s ease 0.35s;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      z-index: 1;
+    }
+
+    .letter-eyebrow {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-style: normal;
+      font-size: 10px;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #b03a55;
+    }
+
+    .letter-line {
+      font-size: clamp(12px, 3.4vw, 14px);
+      line-height: 1.5;
+    }
+
+    .intro.opened .env-letter {
+      opacity: 1;
+      transform: translateY(-62%);
+    }
+
+    .env-front {
+      position: absolute;
+      inset: 0;
+      border-radius: 12px;
+      background: linear-gradient(180deg, #5a1022, #2c0812);
+      clip-path: polygon(0 36%, 50% 64%, 100% 36%, 100% 100%, 0 100%);
+      z-index: 2;
+    }
+
+    .env-flap {
+      position: absolute;
+      inset: 0;
+      border-radius: 12px 12px 0 0;
+      background: linear-gradient(180deg, #4a0c1c, #2a0710);
+      clip-path: polygon(0 0, 100% 0, 50% 66%);
+      transform-origin: top center;
+      transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 3;
+    }
+
+    .intro.opened .env-flap {
+      transform: rotateX(-168deg);
+      z-index: 0;
+    }
+
+    .env-seal {
+      position: absolute;
+      left: 50%;
+      top: 48%;
+      width: 52px;
+      height: 52px;
+      margin: -26px 0 0 -26px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #ff8ba1, #c11032 58%, #75091d);
+      color: #ffe9ee;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 21px;
+      line-height: 1;
+      box-shadow: 0 0 0 2px rgba(255, 200, 210, 0.18), 0 0 24px rgba(255, 55, 90, 0.55);
+      z-index: 4;
+      animation: sealBeat 2.4s ease-in-out infinite;
+      transition: opacity 0.45s ease, transform 0.55s ease;
+    }
+
+    .intro.opened .env-seal {
+      opacity: 0;
+      transform: scale(1.5);
+      animation: none;
+    }
+
+    .intro-hint {
+      font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      font-style: italic;
+      font-size: 15px;
+      letter-spacing: 0.04em;
+      color: #ffd9e0;
+      text-align: center;
+      animation: hintPulse 2.8s ease-in-out infinite;
+      transition: opacity 0.4s ease;
+    }
+
+    .intro.opened .intro-hint {
+      opacity: 0;
+      animation: none;
+    }
+
+    .intro-btn {
+      font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      font-style: italic;
+      font-size: 16px;
+      letter-spacing: 0.05em;
+      color: #fff2f4;
+      background: linear-gradient(180deg, rgba(205, 22, 56, 0.92), rgba(130, 10, 34, 0.92));
+      border: 1px solid rgba(255, 150, 170, 0.45);
+      border-radius: 999px;
+      padding: 10px 26px;
+      cursor: pointer;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition:
+        opacity 0.7s ease 0.9s,
+        transform 0.7s ease 0.9s,
+        box-shadow 0.25s ease;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 22px rgba(255, 55, 90, 0.22);
+    }
+
+    .intro.opened .intro-btn {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    .intro-btn:hover,
+    .intro-btn:focus-visible {
+      outline: none;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 34px rgba(255, 80, 110, 0.6);
+    }
+
+    @keyframes introGlow {
+
+      0%,
+      100% {
+        opacity: 0.65;
+      }
+
+      50% {
+        opacity: 1;
+      }
+    }
+
+    @keyframes envFloat {
+
+      0%,
+      100% {
+        transform: translateY(0);
+      }
+
+      50% {
+        transform: translateY(-7px);
+      }
+    }
+
+    @keyframes sealBeat {
+
+      0%,
+      100% {
+        transform: scale(1);
+      }
+
+      18% {
+        transform: scale(1.12);
+      }
+
+      36% {
+        transform: scale(1);
+      }
+
+      54% {
+        transform: scale(1.08);
+      }
+
+      72% {
+        transform: scale(1);
+      }
+    }
+
+    @keyframes hintPulse {
+
+      0%,
+      100% {
+        opacity: 0.55;
+      }
+
+      50% {
+        opacity: 1;
+      }
+    }
+
+    @media (hover: none) {
+      .hud {
+        opacity: 0.82;
+      }
+
+      /* Cheaper HUD & text on touch devices: no live blur behind buttons */
+      .hud button {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: rgba(18, 18, 22, 0.9);
+      }
+
+      .apology-wrap.visible .apology-text {
+        animation: roseGlow 3.6s ease-in-out 1.4s infinite;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .hud {
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        max-width: none;
+        justify-content: center;
+        gap: 6px;
+        opacity: 0.85;
+      }
+
+      .hud button {
+        padding: 6px 10px;
+        font-size: 11px;
+      }
+
+      .apology-wrap {
+        padding: 54px calc(14px + env(safe-area-inset-right)) calc(26px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+      }
+
+      .apology-inner {
+        padding: 4px 2px 4px 18px;
+      }
+
+      .apology-quote {
+        left: 8px;
+        top: -22px;
+      }
+
+      .apology-text {
+        font-size: clamp(16px, 4.4vw, 20px);
+        line-height: 1.55;
+      }
+    }
+
+    @media (max-height: 560px) {
+      .intro-card {
+        gap: 12px;
+        padding: 12px;
+      }
+
+      .intro-hint {
+        font-size: 13px;
+      }
+
+      .intro-btn {
+        padding: 8px 20px;
+        font-size: 15px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="stage"></canvas>
+  <div id="intro" class="intro" aria-label="Pembuka hadiah">
+    <div class="intro-card">
+      <div id="envelope" class="envelope" role="button" tabindex="0" aria-label="Buka amplop">
+        <div class="env-back"></div>
+        <div class="env-letter">
+          <p class="letter-eyebrow">Untuk Bibil</p>
+          <p class="letter-line">Setiap kelopak mawar di sini kutulis dari kode, dan setiap barisnya kupikirkan
+            untukmu,Asekk wkwwk.</p>
+        </div>
+        <div class="env-front"></div>
+        <div class="env-flap"></div>
+        <div class="env-seal" aria-hidden="true">&#10084;</div>
+      </div>
+      <p id="intro-hint" class="intro-hint">Sentuh amplop untuk membuka pesan</p>
+      <button id="intro-btn" class="intro-btn" type="button">Buka Buket</button>
+    </div>
+  </div>
+  <div id="apology" class="apology-wrap" aria-live="polite">
+    <div class="apology-inner">
+      <span class="apology-quote" aria-hidden="true">&ldquo;</span>
+      <div class="apology-line"></div>
+      <p id="apology-text" class="apology-text">Terimalah ini Bibil Sebagai Permintaan Maaf Ku dan Selamat Sempro</p>
+    </div>
+  </div>
+  <div class="hud" aria-label="Kontrol tampilan">
+    <button id="btn-replay" type="button">Replay</button>
+    <button id="btn-zoom" type="button">Auto Camera: ON</button>
+    <button id="btn-pause" type="button">Pause</button>
+    <button id="btn-music" type="button">Music: ON</button>
+  </div>
+  <audio id="bgm" src="perfect_instrumental.mp3" loop preload="auto"></audio>
+  <script src="bouquet.js"></script>
+</body>
+
+</html>
