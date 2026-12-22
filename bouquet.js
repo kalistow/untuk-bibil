@@ -1003,21 +1003,26 @@
     }
   }
 
-  // Fine 4x7 code-token mosaic renderer + GPU-blurred additive bloom pass
-  class WebMosaicRenderer {
+  // Realistic photo bouquet renderer: sharp bouquet photo with a smooth 2D
+  // cinematic camera (zoom, pan, gentle roll), breathing glow, flapping
+  // blue Morpho butterflies, drifting rose petals and soft floating motes.
+  class PhotoBouquetRenderer {
     constructor(canvas) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d", { alpha: false });
-      this.cellW = 4;
-      this.cellH = 7;
       this.renderScale = 1;
       this.forceScale = 0;
       this.mobile = isMobileDevice();
+      this.lowFX = false;
+      this.bloomOn = true;
 
-      // Sine lookup table for the gentle bouquet sway (no trig per point).
-      this.swayLut = new Float32Array(1024);
-      for (let i = 0; i < 1024; i++) {
-        this.swayLut[i] = Math.sin((i / 1024) * TAU);
+      this.img = null;
+      this.imgReady = false;
+      if (typeof Image !== "undefined") {
+        const img = new Image();
+        img.decoding = "async";
+        img.onload = () => { this.img = img; this.imgReady = true; };
+        img.src = "bouquet.jpg";
       }
 
       // Cinematic camera track: [t, yaw, pitch, zoom, targetX, targetY, roll]
@@ -1035,64 +1040,44 @@
         [15.0, 0.10, 0.180, 1.14, 0.00, -0.64, 0.000],
       ];
 
-      this.buildGlyphs();
+      // Butterflies: rest points are screen fractions around the bouquet.
+      this.butterflies = [
+        { rx: 0.34, ry: -0.30, w: 0.17, h: 0.09, sp: 0.44, ph: 0.2, size: 0.082, tint: 0 },
+        { rx: -0.32, ry: 0.10, w: 0.14, h: 0.11, sp: 0.35, ph: 2.3, size: 0.064, tint: 1 },
+        { rx: 0.04, ry: 0.30, w: 0.20, h: 0.07, sp: 0.29, ph: 4.6, size: 0.054, tint: 0 },
+      ];
 
-      this.bloomCanvas = document.createElement("canvas");
-      this.bloomCtx = this.bloomCanvas.getContext("2d");
-      this.lowFX = false;
-      this.bloomOn = true;
+      this.petals = [];
+      for (let i = 0; i < 12; i++) {
+        this.petals.push({
+          bx: (rand() - 0.5) * 1.05,
+          phase: rand(),
+          spd: 0.032 + rand() * 0.028,
+          swayPh: rand() * TAU,
+          swaySpd: 0.45 + rand() * 0.35,
+          spin: (rand() - 0.5) * 1.8,
+          size: 0.016 + rand() * 0.010,
+          bright: i % 3 === 0,
+        });
+      }
+
+      this.motes = [];
+      for (let i = 0; i < 26; i++) {
+        this.motes.push({
+          x: rand(),
+          phase: rand(),
+          spd: 0.018 + rand() * 0.030,
+          drift: (rand() - 0.5) * 0.06,
+          rad: 0.0016 + rand() * 0.0026,
+          warm: i % 3 === 0,
+          ph: rand() * TAU,
+        });
+      }
+
       this.resize();
     }
 
-    // Build one alpha bitmap per mosaic character at the current cell size.
-    // Glyphs are drawn large and box-filtered down, so they stay clean on any
-    // device and with any monospace fallback font (Android has no Consolas).
-    buildGlyphs() {
-      const cw = this.cellW;
-      const ch = this.cellH;
-      const chars = [...new Set(MAT_TOKENS.join("").split(""))].sort();
-      this.charToIdx = new Map();
-      this.glyphAlpha = new Float32Array(chars.length * ch * cw);
-
-      const SS = 4;
-      const sw = cw * SS;
-      const sh = ch * SS;
-      const off = document.createElement("canvas");
-      off.width = sw;
-      off.height = sh;
-      const octx = off.getContext("2d");
-      if (!octx) return;
-      octx.textBaseline = "middle";
-      octx.textAlign = "center";
-      const fontPx = Math.max(8, Math.round(sh * 0.96));
-      octx.font = `${fontPx}px ui-monospace, Menlo, Consolas, "Courier New", monospace`;
-
-      chars.forEach((chr, idx) => {
-        this.charToIdx.set(chr, idx);
-        octx.fillStyle = "#000";
-        octx.fillRect(0, 0, sw, sh);
-        octx.fillStyle = "#fff";
-        octx.fillText(chr, sw / 2, sh / 2);
-        const data = octx.getImageData(0, 0, sw, sh).data;
-        const base = idx * ch * cw;
-        for (let y = 0; y < ch; y++) {
-          for (let x = 0; x < cw; x++) {
-            let sum = 0;
-            for (let sy = 0; sy < SS; sy++) {
-              let p = (((y * SS + sy) * sw) + x * SS) * 4;
-              for (let sx = 0; sx < SS; sx++) {
-                sum += data[p];
-                p += 4;
-              }
-            }
-            this.glyphAlpha[base + y * cw + x] = Math.min(1, (sum / (SS * SS * 255)) * 1.35);
-          }
-        }
-      });
-    }
-
-    // 2x canvas backing on high-density phone screens, capped by total pixels
-    // so large Retina laptops stay at 1x.
+    // 2x canvas backing on high-density phone screens, capped by total pixels.
     desiredScale(cssW, cssH) {
       const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
       if (dpr >= 1.5 && cssW * cssH * 4 <= 4000000) return 2;
@@ -1112,48 +1097,29 @@
       const scale = this.forceScale || this.desiredScale(cssW, cssH);
       const w = cssW * scale;
       const h = cssH * scale;
-      if (this.width === w && this.height === h && this.renderScale === scale && this.imgData) return;
+      if (this.width === w && this.height === h && this.renderScale === scale) return;
       this.renderScale = scale;
-      const cw = 4 * scale;
-      const ch = 7 * scale;
-      if (cw !== this.cellW || ch !== this.cellH) {
-        this.cellW = cw;
-        this.cellH = ch;
-        this.buildGlyphs();
-      }
       this.width = w;
       this.height = h;
       this.canvas.width = w;
       this.canvas.height = h;
-      this.cols = Math.floor(w / this.cellW);
-      this.rows = Math.floor(h / this.cellH);
-      const nCells = this.cols * this.rows;
 
-      this.zBuf = new Float32Array(nCells);
-      this.rBuf = new Float32Array(nCells);
-      this.gBuf = new Float32Array(nCells);
-      this.bBuf = new Float32Array(nCells);
-      this.mBuf = new Uint8Array(nCells);
-      this.hitBuf = new Uint8Array(nCells);
+      const ctx = this.ctx;
+      this.bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.44, Math.min(w, h) * 0.06, w * 0.5, h * 0.48, Math.max(w, h) * 0.72);
+      this.bgGrad.addColorStop(0, "#2c0509");
+      this.bgGrad.addColorStop(0.34, "#160206");
+      this.bgGrad.addColorStop(0.7, "#060102");
+      this.bgGrad.addColorStop(1, "#000000");
 
-      this.tmpZ = new Float32Array(nCells);
-      this.tmpR = new Float32Array(nCells);
-      this.tmpG = new Float32Array(nCells);
-      this.tmpB = new Float32Array(nCells);
-      this.tmpM = new Uint8Array(nCells);
-      this.tmpHit = new Uint8Array(nCells);
+      this.vignette = ctx.createRadialGradient(w * 0.5, h * 0.46, Math.min(w, h) * 0.30, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
+      this.vignette.addColorStop(0, "rgba(0,0,0,0)");
+      this.vignette.addColorStop(0.62, "rgba(0,0,0,0.22)");
+      this.vignette.addColorStop(1, "rgba(0,0,0,0.84)");
 
-      this.matColChar = new Int32Array(MAT_TOKENS.length * this.cols);
-      for (let m = 0; m < MAT_TOKENS.length; m++) {
-        const tok = MAT_TOKENS[m];
-        for (let c = 0; c < this.cols; c++) {
-          this.matColChar[m * this.cols + c] = this.charToIdx.get(tok[c % tok.length]);
-        }
-      }
-
-      this.imgData = this.ctx.createImageData(w, h);
-      this.bloomCanvas.width = Math.max(120, Math.floor(w / 4));
-      this.bloomCanvas.height = Math.max(120, Math.floor(h / 4));
+      this.glowGrad = ctx.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.42, Math.min(w, h) * 0.58);
+      this.glowGrad.addColorStop(0, "rgba(255,84,108,0.22)");
+      this.glowGrad.addColorStop(0.42, "rgba(255,42,72,0.08)");
+      this.glowGrad.addColorStop(1, "rgba(255,0,40,0)");
     }
 
     cameraAt(t) {
@@ -1182,354 +1148,252 @@
       return out;
     }
 
+    drawButterfly(c, x, y, s, rot, spread, tint, alpha) {
+      c.save();
+      c.translate(x, y);
+      c.rotate(rot);
+      c.globalAlpha = alpha;
+
+      const glow = c.createRadialGradient(0, 0, 0, 0, 0, s * 2.6);
+      glow.addColorStop(0, tint ? "rgba(120,205,255,0.20)" : "rgba(90,180,255,0.24)");
+      glow.addColorStop(1, "rgba(40,100,255,0)");
+      c.fillStyle = glow;
+      c.beginPath();
+      c.arc(0, 0, s * 2.6, 0, TAU);
+      c.fill();
+
+      const ww = s * 1.05 * spread;
+      const wh = s * 1.12;
+      const edge = Math.max(1, s * 0.055);
+      const topCol = tint ? ["#d8f4ff", "#64b4ff", "#2349b8", "#101a5e"] : ["#bff2ff", "#48b6ff", "#1c5be0", "#0b1e6e"];
+      const botCol = tint ? ["#9fe2ff", "#3f9cff", "#1b3fb0", "#0a1450"] : ["#a6ebff", "#3aa4ff", "#1a45c4", "#081654"];
+
+      for (let side = -1; side <= 1; side += 2) {
+        // Fore wing (upper)
+        let grd = c.createLinearGradient(0, -wh, side * ww * 1.3, wh * 0.2);
+        grd.addColorStop(0, topCol[0]);
+        grd.addColorStop(0.32, topCol[1]);
+        grd.addColorStop(0.72, topCol[2]);
+        grd.addColorStop(1, topCol[3]);
+        c.fillStyle = grd;
+        c.beginPath();
+        c.moveTo(0, -wh * 0.10);
+        c.bezierCurveTo(side * ww * 0.55, -wh * 1.02, side * ww * 1.52, -wh * 0.94, side * ww * 1.34, -wh * 0.24);
+        c.bezierCurveTo(side * ww * 1.18, wh * 0.00, side * ww * 0.58, wh * 0.05, 0, wh * 0.06);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = "rgba(6,10,30,0.85)";
+        c.lineWidth = edge;
+        c.stroke();
+
+        // Hind wing (lower)
+        grd = c.createLinearGradient(0, wh * 0.05, side * ww * 1.1, wh * 1.0);
+        grd.addColorStop(0, botCol[0]);
+        grd.addColorStop(0.38, botCol[1]);
+        grd.addColorStop(0.78, botCol[2]);
+        grd.addColorStop(1, botCol[3]);
+        c.fillStyle = grd;
+        c.beginPath();
+        c.moveTo(0, wh * 0.03);
+        c.bezierCurveTo(side * ww * 1.02, wh * 0.04, side * ww * 1.32, wh * 0.50, side * ww * 0.86, wh * 0.94);
+        c.bezierCurveTo(side * ww * 0.56, wh * 1.22, side * ww * 0.16, wh * 0.86, 0, wh * 0.50);
+        c.closePath();
+        c.fill();
+        c.stroke();
+
+        // Iridiscent white edge dots
+        c.fillStyle = "rgba(244,252,255,0.82)";
+        c.beginPath();
+        c.arc(side * ww * 1.04, -wh * 0.56, s * 0.048, 0, TAU);
+        c.fill();
+        c.beginPath();
+        c.arc(side * ww * 0.90, wh * 0.62, s * 0.042, 0, TAU);
+        c.fill();
+        c.beginPath();
+        c.arc(side * ww * 1.16, -wh * 0.34, s * 0.032, 0, TAU);
+        c.fill();
+      }
+
+      // Body
+      c.fillStyle = "rgba(9,12,24,0.95)";
+      c.beginPath();
+      c.ellipse(0, wh * 0.06, s * 0.10, s * 0.52, 0, 0, TAU);
+      c.fill();
+
+      // Antennae
+      c.strokeStyle = "rgba(9,12,24,0.82)";
+      c.lineWidth = Math.max(1, s * 0.032);
+      c.beginPath();
+      c.moveTo(-s * 0.04, -s * 0.38);
+      c.quadraticCurveTo(-s * 0.28, -s * 0.82, -s * 0.34, -s * 0.96);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(s * 0.04, -s * 0.38);
+      c.quadraticCurveTo(s * 0.28, -s * 0.82, s * 0.34, -s * 0.96);
+      c.stroke();
+
+      c.restore();
+    }
+
+    drawPetal(c, x, y, size, rot, alpha, bright) {
+      c.save();
+      c.translate(x, y);
+      c.rotate(rot);
+      const g = c.createLinearGradient(0, -size, 0, size);
+      if (bright) {
+        g.addColorStop(0, "rgba(255,104,128,0.96)");
+        g.addColorStop(0.6, "rgba(226,36,62,0.95)");
+        g.addColorStop(1, "rgba(92,6,18,0.92)");
+      } else {
+        g.addColorStop(0, "rgba(206,24,48,0.96)");
+        g.addColorStop(0.6, "rgba(158,10,30,0.95)");
+        g.addColorStop(1, "rgba(64,4,12,0.92)");
+      }
+      c.globalAlpha = alpha;
+      c.fillStyle = g;
+      c.beginPath();
+      c.moveTo(0, -size);
+      c.bezierCurveTo(size * 0.95, -size * 0.45, size * 0.72, size * 0.72, 0, size);
+      c.bezierCurveTo(-size * 0.72, size * 0.72, -size * 0.95, -size * 0.45, 0, -size);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "rgba(255,176,186,0.20)";
+      c.lineWidth = Math.max(0.6, size * 0.10);
+      c.beginPath();
+      c.moveTo(0, -size * 0.66);
+      c.quadraticCurveTo(size * 0.24, 0, 0, size * 0.64);
+      c.stroke();
+      c.restore();
+    }
+
     render(cloud, butterfly, motes, petals, t, dt, userYaw, userPitch, userZoom, autoZoomEnabled) {
+      const ctx = this.ctx;
       const w = this.width;
       const h = this.height;
-      const cols = this.cols;
-      const rows = this.rows;
+      const u = Math.min(w, h);
+      const cx = w * 0.5;
+      const cy = h * 0.47;
 
-      this.zBuf.fill(1e9);
-      this.hitBuf.fill(0);
+      // Background
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = this.bgGrad || "#000";
+      ctx.fillRect(0, 0, w, h);
 
-      let camYaw, camPitch, camZoom, targetX, targetY, camRoll;
+      let cam;
       if (autoZoomEnabled) {
-        const cam = this.cameraAt(t);
-        camYaw = cam.yaw;
-        camPitch = cam.pitch;
-        camZoom = cam.zoom;
-        targetX = cam.tx;
-        targetY = cam.ty;
-        camRoll = cam.roll;
+        cam = this.cameraAt(t);
       } else {
-        camYaw = 0;
-        camPitch = 0.14;
-        camZoom = 1.0;
-        targetX = 0;
-        targetY = -0.82;
-        camRoll = 0;
+        cam = { yaw: 0, pitch: 0, zoom: 1.0, tx: 0, ty: -0.1, roll: 0 };
       }
 
-      // Subtle organic breathing so the frame never feels frozen
-      const swayYaw = camYaw + userYaw + 0.022 * Math.sin(t * 0.9) + 0.008 * Math.sin(t * 2.3);
-      const swayPitch = camPitch + userPitch + 0.010 * Math.sin(t * 1.15 + 1.0);
-      const aspect = w / h;
-      const cinemaZoom = camZoom * clamp(0.62 + 0.22 * aspect, 0.62, 1.0);
-      const zoom = Math.max(0.45, cinemaZoom * (1 + 0.010 * Math.sin(t * 0.6 + 0.5)) * userZoom);
-      const roll = camRoll + 0.006 * Math.sin(t * 0.8 + 2.0);
-      const cRoll = Math.cos(roll), sRoll = Math.sin(roll);
+      const baseZoom = clamp(0.92 + (cam.zoom - 1.0) * 0.56, 0.9, 1.65);
+      const breath = 1 + 0.012 * Math.sin(t * 1.15) + 0.004 * Math.sin(t * 2.2 + 0.7);
+      const zoom = baseZoom * breath * userZoom;
+      const roll = cam.roll * 0.25 + 0.004 * Math.sin(t * 0.7 + 2.0);
+      const panX = (userYaw * 0.58 - cam.tx * 0.46) * w;
+      const panY = (userPitch * 0.42 + cam.ty * 0.085) * h;
+      const reveal = smoothstep(0.0, 1.0, (t - 0.30) / 1.35);
 
-      const cy = Math.cos(swayYaw), sy = Math.sin(swayYaw);
-      const cp = Math.cos(swayPitch), sp = Math.sin(swayPitch);
-      const m00 = cy, m01 = sp * sy, m02 = -cp * sy;
-      const m10 = 0, m11 = cp, m12 = sp;
-      const m20 = sy, m21 = -sp * cy, m22 = cp * cy;
+      // Bouquet photo
+      if (this.imgReady && this.img) {
+        const iw = this.img.naturalWidth || 2200;
+        const ih = this.img.naturalHeight || 1467;
+        const fit = Math.max(w / iw, h / ih);
+        const scale = fit * zoom * (0.955 + 0.045 * reveal);
+        const dw = iw * scale;
+        const dh = ih * scale;
+        const maxX = Math.max(0, (dw - w) * 0.5 + w * 0.05);
+        const maxY = Math.max(0, (dh - h) * 0.5 + h * 0.05);
+        const px = clamp(panX, -maxX, maxX);
+        const py = clamp(panY, -maxY, maxY);
 
-      // Key light + subtle rim backlight for richer crimson depth
-      const lx = -0.45, ly = 0.68, lz = 0.58;
-      const lLen = Math.hypot(lx, ly, lz);
-      const ldx = lx / lLen, ldy = ly / lLen, ldz = lz / lLen;
-
-      const camZ = 9.8;
-      const baseScale = Math.min(w / 760, h / 940);
-      const focal = 900 * baseScale * zoom;
-      const halfW = w * 0.5;
-      const centerY = h * 0.475;
-
-      const fillPasses = this.lowFX ? 1 : zoom > 1.8 ? 3 : zoom > 1.15 ? 2 : 1;
-      const { count, pos, nrm, col, mat, t0, scatter } = cloud;
-      const swayAmp = cloud.swayAmp;
-      const swayIdx = cloud.swayIdx;
-      const swayLut = this.swayLut;
-      const swayOff = Math.floor((t * 0.85 / TAU) * 1024) & 1023;
-      const flyingIdx = [];
-
-      for (let i = 0; i < count; i++) {
-        const reveal = smoothstep(0.0, 1.0, (t - (t0[i] - 0.85)) / 0.85);
-        if (reveal <= 0.01) continue;
-        if (reveal < 0.999) {
-          flyingIdx.push(i, reveal);
-          continue;
-        }
-
-        const i3 = i * 3;
-        let wx = pos[i3], wy = pos[i3 + 1], wz = pos[i3 + 2];
-        const amp = swayAmp[i];
-        if (amp > 0) {
-          const sw = swayLut[(swayIdx[i] + swayOff) & 1023] * amp;
-          wx += sw;
-          wz += sw * 0.35;
-          wy += sw * 0.12;
-        }
-        const dx = wx - targetX;
-        const dy = wy - targetY;
-        const dz = wz;
-
-        const vx = dx * m00 + dy * m10 + dz * m20;
-        const vy = dx * m01 + dy * m11 + dz * m21;
-        const vz = dx * m02 + dy * m12 + dz * m22;
-        const zCam = camZ - vz;
-        if (zCam <= 0.5) continue;
-
-        const rx = vx * cRoll - vy * sRoll;
-        const ry = vx * sRoll + vy * cRoll;
-        const gc = Math.floor((halfW + (rx / zCam) * focal) / this.cellW);
-        const gr = Math.floor((centerY - (ry / zCam) * focal) / this.cellH);
-        if (gc < 0 || gc >= cols || gr < 0 || gr >= rows) continue;
-
-        const cellIdx = gr * cols + gc;
-        if (zCam < this.zBuf[cellIdx]) {
-          const nx = nrm[i3], ny = nrm[i3 + 1], nz = nrm[i3 + 2];
-          const vnx = nx * m00 + ny * m10 + nz * m20;
-          const vny = nx * m01 + ny * m11 + nz * m21;
-          const vnz = nx * m02 + ny * m12 + nz * m22;
-          const ndotl = Math.abs(vnx * ldx + vny * ldy + vnz * ldz);
-          const rim = Math.pow(Math.max(0, 1 - Math.abs(vnz)), 2.2) * 0.24;
-          const shade = 0.58 + 0.66 * ndotl + rim;
-
-          this.zBuf[cellIdx] = zCam;
-          this.rBuf[cellIdx] = Math.min(1, col[i3] * shade);
-          this.gBuf[cellIdx] = Math.min(1, col[i3 + 1] * shade);
-          this.bBuf[cellIdx] = Math.min(1, col[i3 + 2] * shade);
-          this.mBuf[cellIdx] = mat[i];
-          this.hitBuf[cellIdx] = 1;
-        }
+        ctx.save();
+        ctx.globalAlpha = reveal;
+        ctx.translate(cx + px, cy + py);
+        ctx.rotate(roll);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(this.img, -dw * 0.5, -dh * 0.5, dw, dh);
+        ctx.restore();
+        ctx.globalAlpha = 1;
+      } else {
+        // Soft placeholder before the photo finishes loading
+        ctx.fillStyle = "rgba(120,10,24,0.18)";
+        ctx.beginPath();
+        ctx.arc(cx, cy, u * 0.30 * reveal, 0, TAU);
+        ctx.ellipse(cx, cy, u * 0.30 * reveal, u * 0.34 * reveal, 0, 0, TAU);
+        ctx.fill();
       }
 
-      // Morpho butterfly
-      const bSample = butterfly.sample(t, dt);
-      const bPos = bSample.pos;
-      const bCol = bSample.col;
-      for (let i = 0; i < bCol.length; i++) {
-        const i3 = i * 3;
-        const dx = bPos[i3] - targetX;
-        const dy = bPos[i3 + 1] - targetY;
-        const dz = bPos[i3 + 2];
-        const vx = dx * m00 + dy * m10 + dz * m20;
-        const vy = dx * m01 + dy * m11 + dz * m21;
-        const vz = dx * m02 + dy * m12 + dz * m22;
-        const zCam = camZ - vz;
-        if (zCam <= 0.5) continue;
-
-        const rx = vx * cRoll - vy * sRoll;
-        const ry = vx * sRoll + vy * cRoll;
-        const gc = Math.floor((halfW + (rx / zCam) * focal) / this.cellW);
-        const gr = Math.floor((centerY - (ry / zCam) * focal) / this.cellH);
-        if (gc < 0 || gc >= cols || gr < 0 || gr >= rows) continue;
-
-        const cellIdx = gr * cols + gc;
-        if (zCam < this.zBuf[cellIdx]) {
-          this.zBuf[cellIdx] = zCam;
-          this.rBuf[cellIdx] = Math.min(1, bCol[i][0] * 1.08);
-          this.gBuf[cellIdx] = Math.min(1, bCol[i][1] * 1.08);
-          this.bBuf[cellIdx] = Math.min(1, bCol[i][2] * 1.08);
-          this.mBuf[cellIdx] = MORPHO_M;
-          this.hitBuf[cellIdx] = 1;
-        }
+      // Breathing warm glow (additive)
+      if (this.bloomOn && this.glowGrad) {
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        ctx.globalAlpha = (this.lowFX ? 0.4 : 0.62) + 0.20 * Math.sin(t * 1.15) + 0.08 * Math.sin(t * 2.6 + 1.1);
+        ctx.fillStyle = this.glowGrad;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
       }
 
-      // Interior hole-fill (handles finer 4x7 grid cleanly at all zoom levels)
-      for (let pass = 0; pass < fillPasses; pass++) {
-        const minNeighbors = pass === 0 ? 3 : 2;
-        this.tmpZ.set(this.zBuf);
-        this.tmpR.set(this.rBuf);
-        this.tmpG.set(this.gBuf);
-        this.tmpB.set(this.bBuf);
-        this.tmpM.set(this.mBuf);
-        this.tmpHit.set(this.hitBuf);
-
-        for (let r = 1; r < rows - 1; r++) {
-          const rowOff = r * cols;
-          for (let c = 1; c < cols - 1; c++) {
-            const idx = rowOff + c;
-            if (this.hitBuf[idx]) continue;
-
-            const neighbors = [idx - cols, idx + cols, idx - 1, idx + 1];
-            let hits = 0;
-            let bestZ = 1e9;
-            let bestIdx = -1;
-            for (let k = 0; k < 4; k++) {
-              const ni = neighbors[k];
-              if (this.hitBuf[ni]) {
-                hits++;
-                if (this.zBuf[ni] < bestZ) {
-                  bestZ = this.zBuf[ni];
-                  bestIdx = ni;
-                }
-              }
-            }
-            if (hits >= minNeighbors && bestIdx >= 0) {
-              this.tmpZ[idx] = bestZ;
-              this.tmpR[idx] = this.rBuf[bestIdx];
-              this.tmpG[idx] = this.gBuf[bestIdx];
-              this.tmpB[idx] = this.bBuf[bestIdx];
-              this.tmpM[idx] = this.mBuf[bestIdx];
-              this.tmpHit[idx] = 1;
-            }
-          }
-        }
-        this.zBuf.set(this.tmpZ);
-        this.rBuf.set(this.tmpR);
-        this.gBuf.set(this.tmpG);
-        this.bBuf.set(this.tmpB);
-        this.mBuf.set(this.tmpM);
-        this.hitBuf.set(this.tmpHit);
+      // Vignette for depth and for readable closing text
+      if (this.vignette) {
+        ctx.fillStyle = this.vignette;
+        ctx.fillRect(0, 0, w, h);
       }
 
-      // Rasterize code-token cells
-      const pixels = this.imgData.data;
-      pixels.fill(0);
-      for (let p = 3; p < pixels.length; p += 4) pixels[p] = 255;
+      // Floating motes
+      for (let i = 0; i < this.motes.length; i++) {
+        const m = this.motes[i];
+        const cyc = ((t * m.spd + m.phase) % 1 + 1) % 1;
+        const mx = (m.x + Math.sin(t * 0.5 + m.ph) * 0.03 + m.drift * cyc) * w;
+        const my = (1.06 - cyc * 1.16) * h;
+        const a = Math.sin(cyc * Math.PI) * (0.28 + 0.22 * Math.sin(t * 1.7 + m.ph));
+        if (a <= 0.01) continue;
+        const r = Math.max(1, m.rad * u);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = m.warm ? "#ffd9c4" : "#ff9bb0";
+        ctx.beginPath();
+        ctx.arc(mx, my, r, 0, TAU);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
 
-      const cw = this.cellW;
-      const ch = this.cellH;
-      const cellPixels = cw * ch;
-
-      for (let r = 0; r < rows; r++) {
-        const py0 = r * ch;
-        const rowOff = r * cols;
-        for (let c = 0; c < cols; c++) {
-          const cellIdx = rowOff + c;
-          if (!this.hitBuf[cellIdx]) continue;
-
-          const cr = this.rBuf[cellIdx];
-          const cg = this.gBuf[cellIdx];
-          const cb = this.bBuf[cellIdx];
-          const bgR = cr * 195, bgG = cg * 195, bgB = cb * 195;
-          const fgR = Math.min(255, cr * 255 + 52);
-          const fgG = Math.min(255, cg * 255 + 52);
-          const fgB = Math.min(255, cb * 255 + 52);
-
-          const charIdx = this.matColChar[this.mBuf[cellIdx] * cols + c];
-          const gBase = charIdx * cellPixels;
-          const px0 = c * cw;
-
-          for (let gy = 0; gy < ch; gy++) {
-            let pOff = ((py0 + gy) * w + px0) * 4;
-            const gRow = gBase + gy * cw;
-            for (let gx = 0; gx < cw; gx++) {
-              const a = this.glyphAlpha[gRow + gx];
-              const inv = 1 - a;
-              pixels[pOff] = bgR * inv + fgR * a;
-              pixels[pOff + 1] = bgG * inv + fgG * a;
-              pixels[pOff + 2] = bgB * inv + fgB * a;
-              pOff += 4;
-            }
-          }
-        }
+      // Falling rose petals
+      const petalSize = u;
+      for (let i = 0; i < this.petals.length; i++) {
+        const p = this.petals[i];
+        const cyc = ((t * p.spd + p.phase) % 1 + 1) % 1;
+        const x = cx + p.bx * w + Math.sin(t * p.swaySpd + p.swayPh) * w * 0.05 + Math.sin(t * 0.37 + p.phase * 9) * w * 0.015;
+        const y = -0.07 * h + cyc * 1.16 * h;
+        const fade = smoothstep(0.0, 0.08, cyc) * (1 - smoothstep(0.86, 1.0, cyc)) * 0.9;
+        const rot = t * p.spin + p.swayPh;
+        this.drawPetal(ctx, x, y, p.size * petalSize * 1.55, rot, fade, p.bright);
       }
 
-      // Render flying assembly sparkles, butterfly dust & floating ambient motes
-      const plotSpark = (wx, wy, wz, sr, sg, sb, size2) => {
-        const dx = wx - targetX, dy = wy - targetY, dz = wz;
-        const vx = dx * m00 + dy * m10 + dz * m20;
-        const vy = dx * m01 + dy * m11 + dz * m21;
-        const vz = dx * m02 + dy * m12 + dz * m22;
-        const zCam = camZ - vz;
-        if (zCam <= 0.5) return;
-        const rx = vx * cRoll - vy * sRoll;
-        const ry = vx * sRoll + vy * cRoll;
-        const px = Math.floor(halfW + (rx / zCam) * focal);
-        const py = Math.floor(centerY - (ry / zCam) * focal);
-        if (px < 0 || px >= w - 2 || py < 0 || py >= h - 2) return;
-        const rr = Math.min(255, sr * 255);
-        const gg = Math.min(255, sg * 255);
-        const bb = Math.min(255, sb * 255);
-        const off = (py * w + px) * 4;
-        if (rr > pixels[off]) pixels[off] = rr;
-        if (gg > pixels[off + 1]) pixels[off + 1] = gg;
-        if (bb > pixels[off + 2]) pixels[off + 2] = bb;
-        const offR = off + 4;
-        const scale = size2 ? 0.85 : 0.45;
-        if (rr * scale > pixels[offR]) pixels[offR] = rr * scale;
-        if (gg * scale > pixels[offR + 1]) pixels[offR + 1] = gg * scale;
-        if (bb * scale > pixels[offR + 2]) pixels[offR + 2] = bb * scale;
-        if (size2) {
-          const offD = off + w * 4;
-          if (rr * 0.7 > pixels[offD]) pixels[offD] = rr * 0.7;
-          if (gg * 0.7 > pixels[offD + 1]) pixels[offD + 1] = gg * 0.7;
-          if (bb * 0.7 > pixels[offD + 2]) pixels[offD + 2] = bb * 0.7;
-        }
-      };
-
-      for (let k = 0; k < flyingIdx.length; k += 2) {
-        const i = flyingIdx[k];
-        const rev = flyingIdx[k + 1];
-        const rem = (1 - rev) * (1 - rev);
-        const i3 = i * 3;
-        plotSpark(
-          pos[i3] + scatter[i3] * rem,
-          pos[i3 + 1] + scatter[i3 + 1] * rem,
-          pos[i3 + 2] + scatter[i3 + 2] * rem,
-          col[i3] * rev,
-          col[i3 + 1] * rev,
-          col[i3 + 2] * rev,
-          false
-        );
-      }
-      for (let i = 0; i < bSample.dust.length; i++) {
-        const d = bSample.dust[i];
-        plotSpark(d.x, d.y, d.z, d.r * d.life, d.g * d.life, d.b * d.life, d.life > 0.6);
-      }
-      for (let i = 0; i < motes.motes.length; i++) {
-        const mt = motes.motes[i];
-        const curY = ((mt.y + t * mt.spdY + 4.5) % 7.8) - 4.5;
-        const a = mt.ang + t * mt.spdA;
-        const twinkle = 0.45 + 0.55 * Math.sin(t * 2.5 + mt.phase);
-        plotSpark(
-          Math.cos(a) * mt.rad,
-          curY,
-          Math.sin(a) * mt.rad,
-          mt.r * twinkle,
-          mt.g * twinkle,
-          mt.b * twinkle,
-          mt.isPetal
-        );
-      }
-      // Slow-falling rose petals: each petal is three soft points.
-      for (let i = 0; i < petals.petals.length; i++) {
-        const pt = petals.petals[i];
-        const cyc = (t * pt.spd + pt.phase) % 1;
-        const y = 3.6 - cyc * 8.0;
-        const x = pt.bx + 0.55 * Math.sin(t * pt.swaySpd + pt.swayPh) + 0.25 * Math.sin(t * pt.swaySpd * 1.7 + pt.swayPh * 2.0);
-        const z = pt.bz + 0.35 * Math.cos(t * pt.swaySpd * 0.8 + pt.swayPh);
-        const fade = smoothstep(0.0, 0.10, cyc) * (1 - smoothstep(0.86, 1.0, cyc)) * 0.85;
-        const ang = t * pt.spin + pt.swayPh;
-        const ax = Math.cos(ang) * pt.size, ay = Math.sin(ang) * pt.size;
-        for (let k = -1; k <= 1; k++) {
-          const b = k === 0 ? 1.0 : 0.72;
-          plotSpark(
-            x + ax * k,
-            y + ay * k,
-            z,
-            pt.r * fade * b,
-            pt.g * fade * b,
-            pt.b * fade * b,
-            false
-          );
-        }
+      // Morpho butterflies: glide around the bouquet, then settle on a rose
+      for (let i = 0; i < this.butterflies.length; i++) {
+        const b = this.butterflies[i];
+        const tt = t * b.sp + b.ph;
+        const land = smoothstep(0.55, 0.85, 0.5 + 0.5 * Math.sin(t * 0.33 + b.ph * 2.4));
+        const rx = cx + b.rx * w + Math.cos(tt) * b.w * w * 0.55 * (1 - land);
+        const ry = cy + b.ry * h * 0.9 + Math.sin(tt * 1.27) * b.h * h * 0.55 * (1 - land) + Math.sin(t * 0.8 + b.ph) * h * 0.012;
+        const restX = cx + b.rx * w;
+        const restY = cy + b.ry * h * 0.9;
+        const x = rx + (restX - rx) * land;
+        const y = ry + (restY - ry) * land;
+        const size = u * b.size * (0.94 + 0.06 * Math.sin(t * 1.3 + b.ph));
+        const spread = (0.34 + 0.66 * Math.abs(Math.cos(t * (9.2 - 5.6 * land) + b.ph))) * (1 - 0.22 * land);
+        const tilt = Math.sin(t * 0.9 + b.ph) * 0.24 * (1 - land) + Math.sin(t * 1.7 + b.ph * 1.3) * 0.05;
+        this.drawButterfly(ctx, x, y, size, tilt, spread, b.tint, 0.96);
       }
 
-      this.ctx.putImageData(this.imgData, 0, 0);
-
-      // Soft bloom pass: blur on the small quarter-size canvas (cheap) then
-      // upscale with additive blend. Skipped automatically on very slow devices.
-      if (!this.bloomOn) return;
-      const bw = this.bloomCanvas.width;
-      const bh = this.bloomCanvas.height;
-      this.bloomCtx.clearRect(0, 0, bw, bh);
-      if (!this.lowFX && !this.mobile && "filter" in this.bloomCtx) {
-        this.bloomCtx.filter = "blur(2.2px)";
+      // Fade in from black at the start of each cycle
+      if (t < 1.4) {
+        ctx.fillStyle = `rgba(0,0,0,${(1 - reveal) * 0.92})`;
+        ctx.fillRect(0, 0, w, h);
       }
-      this.bloomCtx.drawImage(this.canvas, 0, 0, bw, bh);
-      if ("filter" in this.bloomCtx) {
-        this.bloomCtx.filter = "none";
-      }
-
-      this.ctx.save();
-      this.ctx.globalCompositeOperation = "lighter";
-      this.ctx.globalAlpha = this.lowFX ? 0.18 : 0.26;
-      this.ctx.drawImage(this.bloomCanvas, 0, 0, w, h);
-      this.ctx.restore();
     }
   }
 
@@ -1627,11 +1491,12 @@
     buildApology(msg);
   }
 
-  const cloud = buildBouquetCloud();
-  const butterfly = new MorphoButterfly();
-  const motes = new AmbientMotes(65);
-  const petals = new FallingPetals(10);
-  const renderer = new WebMosaicRenderer(canvas);
+  // The photo renderer needs no 3D point cloud; skip the heavy cloud build.
+  const cloud = null;
+  const butterfly = { dust: [] };
+  const motes = null;
+  const petals = null;
+  const renderer = new PhotoBouquetRenderer(canvas);
 
   let simT = 0;
   let started = false;
