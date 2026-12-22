@@ -521,7 +521,7 @@
   function qualitySpacing() {
     const w = window.innerWidth || 1280;
     const h = window.innerHeight || 800;
-    if (isMobileDevice()) return 0.19;
+    if (isMobileDevice()) return 0.13;
     const factor = clamp(Math.sqrt((w * h) / (1920 * 1080)), 0.40, 1);
     return 0.032 / factor;
   }
@@ -999,6 +999,496 @@
           size: 0.050 + rand() * 0.020,
           r: c[0], g: c[1], b: c[2],
         });
+      }
+    }
+  }
+
+  // WebGL 3D bouquet renderer: renders the sculpted 3D bouquet as soft round
+  // lit points (smooth shading, no pixel mosaic). Drag to rotate, wheel to zoom.
+  class WebGLBouquetRenderer {
+    constructor(canvas, cloud) {
+      this.canvas = canvas;
+      this.renderScale = 1;
+      this.forceScale = 0;
+      this.mobile = isMobileDevice();
+      this.lowFX = false;
+      this.bloomOn = true;
+      this.cloud = cloud;
+
+      const opts = { alpha: false, antialias: true, depth: true, powerPreference: "high-performance", preserveDrawingBuffer: false };
+      const gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts);
+      if (!gl) throw new Error("WebGL tidak tersedia");
+      this.gl = gl;
+
+      // Cinematic camera track: [t, yaw, pitch, zoom, targetX, targetY, roll]
+      this.camKeys = [
+        [0.0, 0.10, 0.180, 1.14, 0.00, -0.64, 0.000],
+        [1.6, -0.18, 0.130, 1.00, 0.00, -0.85, 0.015],
+        [3.4, 0.22, 0.200, 1.28, 0.05, -0.40, 0.035],
+        [5.4, 0.58, 0.340, 1.72, 0.18, 0.30, 0.050],
+        [7.2, 0.34, 0.400, 2.20, 0.28, 0.98, -0.020],
+        [8.8, -0.14, 0.340, 2.05, -0.08, 0.86, -0.050],
+        [10.4, -0.60, 0.210, 1.55, -0.26, -0.12, -0.020],
+        [12.0, -0.34, 0.160, 1.30, -0.12, -0.42, 0.020],
+        [13.6, 0.00, 0.170, 1.16, 0.00, -0.58, 0.015],
+        [15.0, 0.10, 0.180, 1.14, 0.00, -0.64, 0.000],
+      ];
+
+      this.initPrograms();
+      this.initCloud(cloud);
+      this.initParticles();
+      this.resize();
+    }
+
+    static isSupported() {
+      try {
+        const c = document.createElement("canvas");
+        return !!(c.getContext("webgl") || c.getContext("experimental-webgl"));
+      } catch (e) {
+        return false;
+      }
+    }
+
+    compile(type, source) {
+      const gl = this.gl;
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, source);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        throw new Error("Shader error: " + gl.getShaderInfoLog(sh));
+      }
+      return sh;
+    }
+
+    makeProgram(vs, fs, attribs, uniforms) {
+      const gl = this.gl;
+      const prog = gl.createProgram();
+      gl.attachShader(prog, this.compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(prog, this.compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error("Program error: " + gl.getProgramInfoLog(prog));
+      }
+      const out = { prog, a: {}, u: {} };
+      for (let i = 0; i < attribs.length; i++) out.a[attribs[i]] = gl.getAttribLocation(prog, attribs[i]);
+      for (let i = 0; i < uniforms.length; i++) out.u[uniforms[i]] = gl.getUniformLocation(prog, uniforms[i]);
+      return out;
+    }
+
+    initPrograms() {
+      const gl = this.gl;
+
+      const bouquetVS = [
+        "attribute vec3 aPos;",
+        "attribute vec3 aNrm;",
+        "attribute vec3 aCol;",
+        "attribute vec3 aScatter;",
+        "attribute float aT0;",
+        "attribute float aSway;",
+        "attribute float aIdx;",
+        "uniform vec3 uRx;",
+        "uniform vec3 uRy;",
+        "uniform vec3 uRz;",
+        "uniform vec2 uRollCS;",
+        "uniform vec2 uTarget2;",
+        "uniform vec2 uRes;",
+        "uniform float uTime;",
+        "uniform float uCamZ;",
+        "uniform float uFocal;",
+        "uniform float uYOffset;",
+        "uniform float uPointWorld;",
+        "varying vec3 vCol;",
+        "varying float vAlpha;",
+        "void main() {",
+        "  float reveal = clamp((uTime - (aT0 - 0.85)) / 0.85, 0.0, 1.0);",
+        "  reveal = reveal * reveal * (3.0 - 2.0 * reveal);",
+        "  float sw = sin((aIdx / 1024.0) * 6.2831853 + uTime * 0.85) * aSway;",
+        "  vec3 p = aPos + vec3(sw, sw * 0.12, sw * 0.35);",
+        "  float rem = 1.0 - reveal;",
+        "  p += aScatter * rem * rem;",
+        "  vec3 d = vec3(p.x - uTarget2.x, p.y - uTarget2.y, p.z);",
+        "  float vx = dot(d, uRx);",
+        "  float vy = dot(d, uRy);",
+        "  float vz = dot(d, uRz);",
+        "  float rx = vx * uRollCS.x - vy * uRollCS.y;",
+        "  float ry = vx * uRollCS.y + vy * uRollCS.x;",
+        "  float zCam = uCamZ - vz;",
+        "  float invZ = 1.0 / max(0.4, zCam);",
+        "  vec2 ndc = vec2(rx * invZ * uFocal * (2.0 / uRes.x), ry * invZ * uFocal * (2.0 / uRes.y) + uYOffset);",
+        "  gl_Position = vec4(ndc, (zCam - 9.8) * 0.18, 1.0);",
+        "  vec3 n = vec3(dot(aNrm, uRx), dot(aNrm, uRy), dot(aNrm, uRz));",
+        "  vec3 L = vec3(-0.4484, 0.6776, 0.5780);",
+        "  float ndl = abs(dot(n, L));",
+        "  float rim = pow(max(0.0, 1.0 - abs(n.z)), 2.2) * 0.24;",
+        "  float shade = 0.58 + 0.66 * ndl + rim;",
+        "  vCol = aCol * shade * (0.35 + 0.65 * reveal);",
+        "  vAlpha = smoothstep(0.0, 0.5, reveal);",
+        "  gl_PointSize = clamp(uPointWorld * uFocal * invZ * 1.55, 1.0, 48.0) * (0.55 + 0.45 * reveal);",
+        "}",
+      ].join("\n");
+
+      const bouquetFS = [
+        "precision mediump float;",
+        "varying vec3 vCol;",
+        "varying float vAlpha;",
+        "void main() {",
+        "  vec2 c = gl_PointCoord - vec2(0.5);",
+        "  float r2 = dot(c, c);",
+        "  if (r2 > 0.25) discard;",
+        "  float a = smoothstep(0.25, 0.13, r2) * vAlpha;",
+        "  float hi = 1.0 - r2 * 0.9;",
+        "  gl_FragColor = vec4(vCol * hi, a);",
+        "}",
+      ].join("\n");
+
+      const spriteVS = [
+        "attribute vec3 aPos;",
+        "attribute vec3 aCol;",
+        "attribute float aSize;",
+        "attribute float aAlpha;",
+        "uniform vec3 uRx;",
+        "uniform vec3 uRy;",
+        "uniform vec3 uRz;",
+        "uniform vec2 uRollCS;",
+        "uniform vec2 uTarget2;",
+        "uniform vec2 uRes;",
+        "uniform float uCamZ;",
+        "uniform float uFocal;",
+        "uniform float uYOffset;",
+        "varying vec3 vCol;",
+        "varying float vAlpha;",
+        "void main() {",
+        "  vec3 d = vec3(aPos.x - uTarget2.x, aPos.y - uTarget2.y, aPos.z);",
+        "  float vx = dot(d, uRx);",
+        "  float vy = dot(d, uRy);",
+        "  float vz = dot(d, uRz);",
+        "  float rx = vx * uRollCS.x - vy * uRollCS.y;",
+        "  float ry = vx * uRollCS.y + vy * uRollCS.x;",
+        "  float zCam = uCamZ - vz;",
+        "  float invZ = 1.0 / max(0.4, zCam);",
+        "  vec2 ndc = vec2(rx * invZ * uFocal * (2.0 / uRes.x), ry * invZ * uFocal * (2.0 / uRes.y) + uYOffset);",
+        "  gl_Position = vec4(ndc, (zCam - 9.8) * 0.18, 1.0);",
+        "  gl_PointSize = clamp(aSize * uFocal * invZ, 1.0, 72.0);",
+        "  vCol = aCol;",
+        "  vAlpha = aAlpha;",
+        "}",
+      ].join("\n");
+
+      const spriteFS = [
+        "precision mediump float;",
+        "varying vec3 vCol;",
+        "varying float vAlpha;",
+        "void main() {",
+        "  vec2 c = gl_PointCoord - vec2(0.5);",
+        "  float r2 = dot(c, c);",
+        "  if (r2 > 0.25) discard;",
+        "  float a = smoothstep(0.25, 0.06, r2) * vAlpha;",
+        "  gl_FragColor = vec4(vCol, a);",
+        "}",
+      ].join("\n");
+
+      const bU = ["uRx", "uRy", "uRz", "uRollCS", "uTarget2", "uRes", "uTime", "uCamZ", "uFocal", "uYOffset", "uPointWorld"];
+      this.bouquetProg = this.makeProgram(bouquetVS, bouquetFS, ["aPos", "aNrm", "aCol", "aScatter", "aT0", "aSway", "aIdx"], bU);
+      this.spriteProg = this.makeProgram(spriteVS, spriteFS, ["aPos", "aCol", "aSize", "aAlpha"], ["uRx", "uRy", "uRz", "uRollCS", "uTarget2", "uRes", "uCamZ", "uFocal", "uYOffset"]);
+    }
+
+    initCloud(cloud) {
+      const gl = this.gl;
+      const make = (data, size) => {
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        return { buf, size };
+      };
+      const idx = new Float32Array(cloud.swayIdx.length);
+      for (let i = 0; i < idx.length; i++) idx[i] = cloud.swayIdx[i];
+      this.cloudBufs = {
+        aPos: make(cloud.pos, 3),
+        aNrm: make(cloud.nrm, 3),
+        aCol: make(cloud.col, 3),
+        aScatter: make(cloud.scatter, 3),
+        aT0: make(cloud.t0, 1),
+        aSway: make(cloud.swayAmp, 1),
+        aIdx: make(idx, 1),
+      };
+      this.cloudCount = cloud.count;
+      this.attribEnabled = false;
+    }
+
+    initParticles() {
+      const gl = this.gl;
+      this.particleBuf = gl.createBuffer();
+      this.particleData = new Float32Array(8 * 12000);
+      this.particleCount = 0;
+      this.butterflyEnd = 0;
+      this.particleProg = null;
+    }
+
+    desiredScale(cssW, cssH) {
+      const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+      if (dpr >= 1.5 && cssW * cssH * 4 <= 4000000) return 2;
+      return 1;
+    }
+
+    setRenderScale(scale) {
+      if (scale >= this.desiredScale(Math.max(320, Math.floor(window.innerWidth)), Math.max(320, Math.floor(window.innerHeight)))) return;
+      if (this.forceScale === scale) return;
+      this.forceScale = scale;
+      this.resize();
+    }
+
+    resize() {
+      const cssW = Math.max(320, Math.floor(window.innerWidth));
+      const cssH = Math.max(320, Math.floor(window.innerHeight));
+      const scale = this.forceScale || this.desiredScale(cssW, cssH);
+      const w = cssW * scale;
+      const h = cssH * scale;
+      if (this.width === w && this.height === h && this.renderScale === scale) return;
+      this.renderScale = scale;
+      this.width = w;
+      this.height = h;
+      this.canvas.width = w;
+      this.canvas.height = h;
+      this.gl.viewport(0, 0, w, h);
+    }
+
+    cameraAt(t) {
+      const K = this.camKeys;
+      const n = K.length;
+      const tc = clamp(t, 0, 15);
+      let i = 0;
+      while (i < n - 2 && tc > K[i + 1][0]) i++;
+      const k0 = K[i], k1 = K[i + 1];
+      const t0 = k0[0], t1 = k1[0];
+      const h = Math.max(1e-6, t1 - t0);
+      const s = clamp((tc - t0) / h, 0, 1);
+      const km = K[Math.max(0, i - 1)], kn = K[Math.min(n - 1, i + 2)];
+      const s2 = s * s, s3 = s2 * s;
+      const h00 = 2 * s3 - 3 * s2 + 1;
+      const h10 = s3 - 2 * s2 + s;
+      const h01 = -2 * s3 + 3 * s2;
+      const h11 = s3 - s2;
+      const names = ["yaw", "pitch", "zoom", "tx", "ty", "roll"];
+      const out = {};
+      for (let c = 0; c < 6; c++) {
+        const m0 = i > 0 ? (k1[c + 1] - km[c + 1]) / (t1 - km[0]) : 0;
+        const m1 = i + 1 < n - 1 ? (kn[c + 1] - k0[c + 1]) / (kn[0] - t0) : 0;
+        out[names[c]] = h00 * k0[c + 1] + h10 * h * m0 + h01 * k1[c + 1] + h11 * h * m1;
+      }
+      return out;
+    }
+
+    pushPoint(x, y, z, r, g, b, size, alpha) {
+      if (this.particleCount >= this.particleData.length / 8) return;
+      const o = this.particleCount * 8;
+      const d = this.particleData;
+      d[o] = x; d[o + 1] = y; d[o + 2] = z;
+      d[o + 3] = r; d[o + 4] = g; d[o + 5] = b;
+      d[o + 6] = size; d[o + 7] = alpha;
+      this.particleCount++;
+    }
+
+    updateParticles(butterfly, motes, petals, t, dt, pointWorld) {
+      this.particleCount = 0;
+
+      // Morpho butterfly (animated point cloud from the 3D wing model)
+      if (butterfly && typeof butterfly.sample === "function") {
+        const bs = butterfly.sample(t, dt);
+        const bp = bs.pos;
+        const bc = bs.col;
+        const bsize = Math.max(0.030, pointWorld * 1.35);
+        for (let i = 0; i < bc.length; i++) {
+          const c = bc[i];
+          this.pushPoint(bp[i * 3], bp[i * 3 + 1], bp[i * 3 + 2], c[0] * 1.12, c[1] * 1.12, c[2] * 1.12, bsize, 1.0);
+        }
+        this.butterflyEnd = this.particleCount;
+      }
+      this.normalEnd = this.particleCount;
+
+      // Slow-falling rose petals: each petal is three soft points
+      if (petals && petals.petals) {
+        const psize = Math.max(0.05, pointWorld * 1.9);
+        for (let i = 0; i < petals.petals.length; i++) {
+          const pt = petals.petals[i];
+          const cyc = ((t * pt.spd + pt.phase) % 1 + 1) % 1;
+          const y = 3.6 - cyc * 8.0;
+          const x = pt.bx + 0.55 * Math.sin(t * pt.swaySpd + pt.swayPh) + 0.25 * Math.sin(t * pt.swaySpd * 1.7 + pt.swayPh * 2.0);
+          const z = pt.bz + 0.35 * Math.cos(t * pt.swaySpd * 0.8 + pt.swayPh);
+          const fade = smoothstep(0.0, 0.10, cyc) * (1 - smoothstep(0.86, 1.0, cyc)) * 0.85;
+          if (fade <= 0.01) continue;
+          const ang = t * pt.spin + pt.swayPh;
+          const ax = Math.cos(ang) * pt.size * 1.8, ay = Math.sin(ang) * pt.size * 1.8;
+          for (let k = -1; k <= 1; k++) {
+            const b = k === 0 ? 1.0 : 0.72;
+            this.pushPoint(x + ax * k, y + ay * k, z, pt.r * fade * b, pt.g * fade * b, pt.b * fade * b, psize, 0.9);
+          }
+        }
+      }
+      this.normalEnd = this.particleCount;
+
+      // Butterfly dust
+      if (butterfly && butterfly.dust) {
+        for (let i = 0; i < butterfly.dust.length; i++) {
+          const d = butterfly.dust[i];
+          const k = d.life;
+          if (k <= 0.04) continue;
+          this.pushPoint(d.x, d.y, d.z, d.r * k, d.g * k, d.b * k, d.life > 0.6 ? 0.07 : 0.045, 0.9);
+        }
+      }
+
+      // Ambient golden-rose embers and drifting petals
+      if (motes && motes.motes) {
+        for (let i = 0; i < motes.motes.length; i++) {
+          const mt = motes.motes[i];
+          const curY = ((mt.y + t * mt.spdY + 4.5) % 7.8) - 4.5;
+          const a = mt.ang + t * mt.spdA;
+          const twinkle = 0.45 + 0.55 * Math.sin(t * 2.5 + mt.phase);
+          this.pushPoint(
+            Math.cos(a) * mt.rad,
+            curY,
+            Math.sin(a) * mt.rad,
+            mt.r * twinkle,
+            mt.g * twinkle,
+            mt.b * twinkle,
+            mt.isPetal ? 0.075 : 0.045,
+            0.85
+          );
+        }
+      }
+      this.sparkEnd = this.particleCount;
+    }
+
+    bindCommon(mode) {
+      const gl = this.gl;
+      const u = mode.u;
+      gl.uniform3f(u.uRx, this.mRx[0], this.mRx[1], this.mRx[2]);
+      gl.uniform3f(u.uRy, this.mRy[0], this.mRy[1], this.mRy[2]);
+      gl.uniform3f(u.uRz, this.mRz[0], this.mRz[1], this.mRz[2]);
+      gl.uniform2f(u.uRollCS, this.cRoll, this.sRoll);
+      gl.uniform2f(u.uTarget2, this.targetX, this.targetY);
+      gl.uniform2f(u.uRes, this.width, this.height);
+      gl.uniform1f(u.uCamZ, 9.8);
+      gl.uniform1f(u.uFocal, this.focal);
+      gl.uniform1f(u.uYOffset, 1 - (2 * this.centerY) / this.height);
+    }
+
+    render(cloud, butterfly, motes, petals, t, dt, userYaw, userPitch, userZoom, autoZoomEnabled) {
+      const gl = this.gl;
+      const w = this.width;
+      const h = this.height;
+
+      let camYaw, camPitch, camZoom, targetX, targetY, camRoll;
+      if (autoZoomEnabled) {
+        const cam = this.cameraAt(t);
+        camYaw = cam.yaw;
+        camPitch = cam.pitch;
+        camZoom = cam.zoom;
+        targetX = cam.tx;
+        targetY = cam.ty;
+        camRoll = cam.roll;
+      } else {
+        camYaw = 0;
+        camPitch = 0.14;
+        camZoom = 1.0;
+        targetX = 0;
+        targetY = -0.82;
+        camRoll = 0;
+      }
+
+      // Organic breathing + user drag rotation (yaw/pitch) and zoom
+      const swayYaw = camYaw + userYaw + 0.022 * Math.sin(t * 0.9) + 0.008 * Math.sin(t * 2.3);
+      const swayPitch = camPitch + userPitch + 0.010 * Math.sin(t * 1.15 + 1.0);
+      const aspect = w / h;
+      const cinemaZoom = camZoom * clamp(0.62 + 0.22 * aspect, 0.62, 1.0);
+      const zoom = Math.max(0.45, cinemaZoom * (1 + 0.010 * Math.sin(t * 0.6 + 0.5)) * userZoom);
+      const roll = camRoll + 0.006 * Math.sin(t * 0.8 + 2.0);
+
+      const cyw = Math.cos(swayYaw), syw = Math.sin(swayYaw);
+      const cp = Math.cos(swayPitch), sp = Math.sin(swayPitch);
+      const m00 = cyw, m01 = sp * syw, m02 = -cp * syw;
+      const m10 = 0, m11 = cp, m12 = sp;
+      const m20 = syw, m21 = -sp * cyw, m22 = cp * cyw;
+
+      this.targetX = targetX;
+      this.targetY = targetY;
+      this.mRx = [m00, m10, m20];
+      this.mRy = [m01, m11, m21];
+      this.mRz = [m02, m12, m22];
+      this.cRoll = Math.cos(roll);
+      this.sRoll = Math.sin(roll);
+      const baseScale = Math.min(w / 760, h / 940);
+      this.focal = 900 * baseScale * zoom;
+      this.centerY = h * 0.475;
+
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0.012, 0.004, 0.008, 1);
+      gl.clearDepth(1);
+      gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.CULL_FACE);
+
+      // 1) Bouquet point cloud
+      const bp = this.bouquetProg;
+      gl.useProgram(bp.prog);
+      this.bindCommon(bp);
+      gl.uniform1f(bp.u.uTime, t);
+      const spacing = qualitySpacing();
+      gl.uniform1f(bp.u.uPointWorld, spacing * (this.lowFX ? 1.8 : 1.55));
+
+      const bufs = this.cloudBufs;
+      for (const name in bufs) {
+        const loc = bp.a[name];
+        if (loc < 0) continue;
+        gl.bindBuffer(gl.ARRAY_BUFFER, bufs[name].buf);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, bufs[name].size, gl.FLOAT, false, 0, 0);
+      }
+      gl.drawArrays(gl.POINTS, 0, this.cloudCount);
+      for (const name in bufs) {
+        const loc = bp.a[name];
+        if (loc >= 0) gl.disableVertexAttribArray(loc);
+      }
+
+      // 2) Butterfly, falling petals, dust and ambient motes as soft point sprites
+      this.updateParticles(butterfly, motes, petals, t, dt, spacing);
+      if (this.particleCount > 0) {
+        const sp2 = this.spriteProg;
+        gl.useProgram(sp2.prog);
+        this.bindCommon(sp2);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.particleBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, this.particleData.subarray(0, this.particleCount * 8), gl.DYNAMIC_DRAW);
+        const stride = 8 * 4;
+        gl.enableVertexAttribArray(sp2.a.aPos);
+        gl.vertexAttribPointer(sp2.a.aPos, 3, gl.FLOAT, false, stride, 0);
+        gl.enableVertexAttribArray(sp2.a.aCol);
+        gl.vertexAttribPointer(sp2.a.aCol, 3, gl.FLOAT, false, stride, 3 * 4);
+        gl.enableVertexAttribArray(sp2.a.aSize);
+        gl.vertexAttribPointer(sp2.a.aSize, 1, gl.FLOAT, false, stride, 6 * 4);
+        gl.enableVertexAttribArray(sp2.a.aAlpha);
+        gl.vertexAttribPointer(sp2.a.aAlpha, 1, gl.FLOAT, false, stride, 7 * 4);
+
+        gl.depthMask(false);
+        // Butterfly and petals: normal alpha blend
+        if (this.normalEnd > 0) {
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.drawArrays(gl.POINTS, 0, this.normalEnd);
+        }
+        // Dust and embers: soft additive glow
+        if (this.sparkEnd > this.normalEnd) {
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+          gl.drawArrays(gl.POINTS, this.normalEnd, this.sparkEnd - this.normalEnd);
+        }
+        gl.depthMask(true);
+
+        gl.disableVertexAttribArray(sp2.a.aPos);
+        gl.disableVertexAttribArray(sp2.a.aCol);
+        gl.disableVertexAttribArray(sp2.a.aSize);
+        gl.disableVertexAttribArray(sp2.a.aAlpha);
       }
     }
   }
@@ -1491,12 +1981,17 @@
     buildApology(msg);
   }
 
-  // The photo renderer needs no 3D point cloud; skip the heavy cloud build.
-  const cloud = null;
-  const butterfly = { dust: [] };
-  const motes = null;
-  const petals = null;
-  const renderer = new PhotoBouquetRenderer(canvas);
+  const cloud = buildBouquetCloud();
+  const butterfly = new MorphoButterfly();
+  const motes = new AmbientMotes(65);
+  const petals = new FallingPetals(10);
+  // WebGL 3D renderer (smooth lit model, drag to rotate). Photo fallback for old browsers.
+  let renderer;
+  if (WebGLBouquetRenderer.isSupported()) {
+    renderer = new WebGLBouquetRenderer(canvas, cloud);
+  } else {
+    renderer = new PhotoBouquetRenderer(canvas);
+  }
 
   let simT = 0;
   let started = false;
