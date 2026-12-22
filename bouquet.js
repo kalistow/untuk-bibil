@@ -502,11 +502,26 @@
     pts.addGrid(ns, nu, gPos, gCol, LEAF_M, null, tStart, 1.35, null);
   }
 
+  // Touch phones & tablets share a slower CPU than laptops, so they get a coarser
+  // point cloud (about 33k points) while desktop keeps the full cloud.
+  function isMobileDevice() {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      if (window.matchMedia("(pointer: coarse)").matches) return true;
+    }
+    if (typeof navigator === "undefined") return false;
+    const w = (window && window.innerWidth) || 1280;
+    const h = (window && window.innerHeight) || 800;
+    const touchPoints = navigator.maxTouchPoints || 0;
+    if (touchPoints > 0 && Math.min(w, h) < 900) return true;
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  }
+
   // Pick point spacing from screen size: full detail on desktop, coarser on phones
-  // so the per-frame loop stays small (desktop 1920x1080 -> 0.032, phone -> ~0.08).
+  // so the per-frame loop stays small.
   function qualitySpacing() {
     const w = window.innerWidth || 1280;
     const h = window.innerHeight || 800;
+    if (isMobileDevice()) return 0.19;
     const factor = clamp(Math.sqrt((w * h) / (1920 * 1080)), 0.40, 1);
     return 0.032 / factor;
   }
@@ -995,6 +1010,9 @@
       this.ctx = canvas.getContext("2d", { alpha: false });
       this.cellW = 4;
       this.cellH = 7;
+      this.renderScale = 1;
+      this.forceScale = 0;
+      this.mobile = isMobileDevice();
 
       // Sine lookup table for the gentle bouquet sway (no trig per point).
       this.swayLut = new Float32Array(1024);
@@ -1017,29 +1035,7 @@
         [15.0, 0.10, 0.180, 1.14, 0.00, -0.64, 0.000],
       ];
 
-      const chars = [...new Set(MAT_TOKENS.join("").split(""))].sort();
-      this.charToIdx = new Map();
-      this.glyphAlpha = new Float32Array(chars.length * this.cellH * this.cellW);
-
-      const off = document.createElement("canvas");
-      off.width = this.cellW;
-      off.height = this.cellH;
-      const octx = off.getContext("2d");
-      octx.textBaseline = "top";
-      octx.font = "6px Consolas, 'Courier New', monospace";
-
-      chars.forEach((ch, idx) => {
-        this.charToIdx.set(ch, idx);
-        octx.fillStyle = "#000";
-        octx.fillRect(0, 0, this.cellW, this.cellH);
-        octx.fillStyle = "#fff";
-        octx.fillText(ch, 0, 0);
-        const data = octx.getImageData(0, 0, this.cellW, this.cellH).data;
-        const base = idx * this.cellH * this.cellW;
-        for (let p = 0; p < this.cellW * this.cellH; p++) {
-          this.glyphAlpha[base + p] = Math.min(1.0, (data[p * 4] / 255) * 1.18);
-        }
-      });
+      this.buildGlyphs();
 
       this.bloomCanvas = document.createElement("canvas");
       this.bloomCtx = this.bloomCanvas.getContext("2d");
@@ -1048,10 +1044,83 @@
       this.resize();
     }
 
+    // Build one alpha bitmap per mosaic character at the current cell size.
+    // Glyphs are drawn large and box-filtered down, so they stay clean on any
+    // device and with any monospace fallback font (Android has no Consolas).
+    buildGlyphs() {
+      const cw = this.cellW;
+      const ch = this.cellH;
+      const chars = [...new Set(MAT_TOKENS.join("").split(""))].sort();
+      this.charToIdx = new Map();
+      this.glyphAlpha = new Float32Array(chars.length * ch * cw);
+
+      const SS = 4;
+      const sw = cw * SS;
+      const sh = ch * SS;
+      const off = document.createElement("canvas");
+      off.width = sw;
+      off.height = sh;
+      const octx = off.getContext("2d");
+      if (!octx) return;
+      octx.textBaseline = "middle";
+      octx.textAlign = "center";
+      const fontPx = Math.max(8, Math.round(sh * 0.96));
+      octx.font = `${fontPx}px ui-monospace, Menlo, Consolas, "Courier New", monospace`;
+
+      chars.forEach((chr, idx) => {
+        this.charToIdx.set(chr, idx);
+        octx.fillStyle = "#000";
+        octx.fillRect(0, 0, sw, sh);
+        octx.fillStyle = "#fff";
+        octx.fillText(chr, sw / 2, sh / 2);
+        const data = octx.getImageData(0, 0, sw, sh).data;
+        const base = idx * ch * cw;
+        for (let y = 0; y < ch; y++) {
+          for (let x = 0; x < cw; x++) {
+            let sum = 0;
+            for (let sy = 0; sy < SS; sy++) {
+              let p = (((y * SS + sy) * sw) + x * SS) * 4;
+              for (let sx = 0; sx < SS; sx++) {
+                sum += data[p];
+                p += 4;
+              }
+            }
+            this.glyphAlpha[base + y * cw + x] = Math.min(1, (sum / (SS * SS * 255)) * 1.35);
+          }
+        }
+      });
+    }
+
+    // 2x canvas backing on high-density phone screens, capped by total pixels
+    // so large Retina laptops stay at 1x.
+    desiredScale(cssW, cssH) {
+      const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+      if (dpr >= 1.5 && cssW * cssH * 4 <= 4000000) return 2;
+      return 1;
+    }
+
+    setRenderScale(scale) {
+      if (scale >= this.desiredScale(Math.max(320, Math.floor(window.innerWidth)), Math.max(320, Math.floor(window.innerHeight)))) return;
+      if (this.forceScale === scale) return;
+      this.forceScale = scale;
+      this.resize();
+    }
+
     resize() {
-      const w = Math.max(320, Math.floor(window.innerWidth));
-      const h = Math.max(320, Math.floor(window.innerHeight));
-      if (this.width === w && this.height === h && this.imgData) return;
+      const cssW = Math.max(320, Math.floor(window.innerWidth));
+      const cssH = Math.max(320, Math.floor(window.innerHeight));
+      const scale = this.forceScale || this.desiredScale(cssW, cssH);
+      const w = cssW * scale;
+      const h = cssH * scale;
+      if (this.width === w && this.height === h && this.renderScale === scale && this.imgData) return;
+      this.renderScale = scale;
+      const cw = 4 * scale;
+      const ch = 7 * scale;
+      if (cw !== this.cellW || ch !== this.cellH) {
+        this.cellW = cw;
+        this.cellH = ch;
+        this.buildGlyphs();
+      }
       this.width = w;
       this.height = h;
       this.canvas.width = w;
@@ -1448,7 +1517,7 @@
       const bw = this.bloomCanvas.width;
       const bh = this.bloomCanvas.height;
       this.bloomCtx.clearRect(0, 0, bw, bh);
-      if (!this.lowFX && "filter" in this.bloomCtx) {
+      if (!this.lowFX && !this.mobile && "filter" in this.bloomCtx) {
         this.bloomCtx.filter = "blur(2.2px)";
       }
       this.bloomCtx.drawImage(this.canvas, 0, 0, bw, bh);
@@ -1575,14 +1644,13 @@
   let dragging = false;
   let lastX = 0, lastY = 0;
 
-  let resizePending = false;
+  let resizeTimer = 0;
   function scheduleResize() {
-    if (resizePending) return;
-    resizePending = true;
-    requestAnimationFrame(() => {
-      resizePending = false;
+    if (resizeTimer) return;
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
       renderer.resize();
-    });
+    }, 90);
   }
   window.addEventListener("resize", scheduleResize);
   window.addEventListener("orientationchange", () => setTimeout(scheduleResize, 150));
@@ -1784,6 +1852,10 @@
       renderer.lowFX = false;
     }
     renderer.bloomOn = !(renderer.lowFX && frameEmaMs > 44);
+    // Weak device? Drop the 2x canvas backing to 1x before anything else.
+    if (renderer.renderScale > 1 && frameEmaMs > 36) {
+      renderer.setRenderScale(1);
+    }
 
     if (!paused) {
       simT += dt;
